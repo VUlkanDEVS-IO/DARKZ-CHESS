@@ -293,6 +293,7 @@ class DarkzChess:
                 "menu": "VOLTAR AO MENU"}.get(action, str(action).upper())
 
     def _leave_finished_game(self):
+        self._close_local_bot()
         if self.online:
             try:
                 self.online.stop_game()
@@ -337,6 +338,10 @@ class DarkzChess:
             return
         action = self.result_action_keys[self.result_selection]
         if action == "rematch":
+            if self.local_game:
+                level = self.local_bot_level
+                self._start_local_bot(level)
+                return
             selected_mode = str(self.game_info.get("mode") or self.match_mode or "casual")
             self._leave_finished_game()
             self.page = "play"
@@ -1332,6 +1337,144 @@ class DarkzChess:
                 self.messages.put(("match_cancel", None, str(exc)))
         threading.Thread(target=work, daemon=True).start()
 
+    def _bot_say(self, event):
+        if not self.local_game:
+            return
+        line = self.bot_personality.choose_line(event)
+        if line:
+            self._toast(self.bot_personality.data["name"] + ": " + line)
+
+    def _close_local_bot(self):
+        if self.local_bot is not None:
+            try:
+                self.local_bot.close()
+            except Exception as exc:
+                log("local bot close: " + str(exc))
+        self.local_bot = None
+        self.local_bot_thinking = False
+        self.local_game = False
+
+    def _start_local_bot(self, level=1):
+        self._close_local_bot()
+        self.local_bot_level = max(0, min(len(BOT_LEVELS) - 1, int(level)))
+        try:
+            self.local_bot = LocalBotGame(self.local_bot_level)
+        except Exception as exc:
+            self.local_bot = None
+            self._toast("Não foi possível iniciar o bot: " + str(exc)[:48])
+            return
+        persona = self.settings.get("bot_personality", "nova")
+        self.bot_personality = BotPersonality(
+            persona, enabled=self.settings.get("bot_dialogue", True)
+        )
+        self.local_game = True
+        self.local_resigned = False
+        self.local_draw_claimed = False
+        self.local_bot_thinking = False
+        self.game_info = {
+            "game_id": "local-" + str(int(time.time() * 1000000)),
+            "color": "w",
+            "mode": "local",
+            "local": True,
+            "bot_level": self.local_bot_level,
+            "opponent": {"username": self.bot_personality.data["name"]}
+        }
+        self.game_state = self.local_bot.status()
+        self.game_state["mode"] = "local"
+        self.game_state["players"] = {
+            "white": {"username": str((self.auth_user or {}).get("username") or "VOCÊ")},
+            "black": {"username": self.bot_personality.data["name"]}
+        }
+        self.game_selected = None
+        self.game_targets.clear()
+        self.game_cursor_col = 4
+        self.game_cursor_row = 6
+        self.game_menu = False
+        self.game_menu_selection = 0
+        self.game_result_toast = False
+        self.move_animation = MoveAnimation()
+        self._animated_piece = None
+        self._animated_move = None
+        self._capture_flash_until = 0.0
+        self.result_modal = False
+        self.result_selection = 0
+        self.result_outcome = None
+        self.result_action_keys = ()
+        self.result_signature = None
+        self.game_connection_lost = False
+        self.game_error = ""
+        self.match_state = "idle"
+        self.stage = "game"
+        self.page = "play"
+        self.game_snapshot_mono = time.monotonic()
+        self._bot_say("start")
+        self._toast("Partida offline contra " + self.bot_personality.data["name"] + ". Sem Elo.")
+
+    def _start_local_bot_turn(self):
+        if not self.local_game or not self.local_bot or self.local_bot_thinking:
+            return
+        self.local_bot_thinking = True
+        game = self.local_bot
+        game_id = str(self.game_info.get("game_id") or "")
+        def work():
+            try:
+                move = game.choose_bot_move()
+                self.messages.put(("local_bot_move", (game_id, move), ""))
+            except Exception as exc:
+                self.messages.put(("local_bot_error", None, str(exc)))
+        threading.Thread(target=work, daemon=True, name="darkz-local-bot").start()
+
+    def _apply_local_player_move(self, from_square, to_square):
+        if not self.local_bot or self.local_bot_thinking:
+            return
+        try:
+            previous = self.game_state
+            record = self.local_bot.push_player_move(from_square, to_square)
+            state = self.local_bot.status()
+            state["last_move"] = record
+            state["mode"] = "local"
+            self._apply_game_state_feedback(previous, state)
+            self.game_state = state
+            self.game_snapshot_mono = time.monotonic()
+            self.game_selected = None
+            self.game_targets.clear()
+            if record.get("captured"):
+                self._bot_say("capture")
+            if state.get("check"):
+                self.audio.play("check")
+            if state.get("status") == "finished":
+                return
+            self._start_local_bot_turn()
+        except Exception as exc:
+            self._toast(str(exc)[:70])
+
+    def _apply_local_bot_move(self, game_id, uci):
+        if not self.local_game or not self.local_bot:
+            return
+        if game_id != str(self.game_info.get("game_id") or ""):
+            return
+        self.local_bot_thinking = False
+        try:
+            previous = self.game_state
+            record = self.local_bot.apply_bot_move(uci)
+            state = self.local_bot.status()
+            state["last_move"] = record
+            state["mode"] = "local"
+            state["players"] = (previous or {}).get("players") or {}
+            self._apply_game_state_feedback(previous, state)
+            self.game_state = state
+            self.game_snapshot_mono = time.monotonic()
+            self.game_selected = None
+            self.game_targets.clear()
+            if record.get("check"):
+                self._bot_say("check")
+            elif record.get("captured"):
+                self._bot_say("capture")
+            else:
+                self._bot_say("move")
+        except Exception as exc:
+            self._toast("Falha no lance do bot: " + str(exc)[:50])
+
     def _begin_game(self, match):
         if not isinstance(match, dict) or not match.get("game_id"):
             self.match_state = "error"
@@ -1339,8 +1482,10 @@ class DarkzChess:
             return
         if self.stage == "game" and self.game_info.get("game_id") == match.get("game_id"):
             return
+        self._close_local_bot()
         self.queue_poll_active = False
         self.game_info = dict(match)
+        self.local_game = False
         self.game_state = {}
         self.game_selected = None
         self.game_targets.clear()
