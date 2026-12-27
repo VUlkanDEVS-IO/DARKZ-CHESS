@@ -1008,7 +1008,31 @@ class DarkzChess:
             if self.result_modal:
                 self._activate_result_action()
                 return
-            if self.game_menu:
+            if self.game_menu and self.local_game:
+                if self.game_menu_selection == 0:
+                    if self.local_bot and self.local_bot.claim_draw():
+                        previous = self.game_state
+                        state = dict(previous or {})
+                        state.update({"status": "finished", "result": "1/2-1/2",
+                                      "result_reason": "draw_agreement"})
+                        self._apply_game_state_feedback(previous, state)
+                        self.game_state = state
+                        self._toast("Empate reivindicado.")
+                    else:
+                        self._toast("Ainda não é possível reivindicar empate.")
+                elif self.game_menu_selection == 1:
+                    self._start_local_bot(self.local_bot_level)
+                elif self.game_menu_selection == 2:
+                    previous = self.game_state
+                    state = dict(previous or {})
+                    state.update({"status": "finished", "result": "0-1",
+                                  "result_reason": "resignation"})
+                    self._apply_game_state_feedback(previous, state)
+                    self.game_state = state
+                elif self.game_menu_selection == 3:
+                    self._leave_finished_game()
+                self.game_menu = False
+            elif self.game_menu:
                 if self.game_menu_selection == 0:
                     if self.online:
                         self.online.send_game({"type": "draw_offer"})
@@ -1656,6 +1680,8 @@ class DarkzChess:
         return "%02d:%02d" % (minutes, seconds)
 
     def _game_clock(self, side):
+        if self.local_game:
+            return "OFFLINE"
         state = self.game_state or {}
         value = int(state.get("white_ms" if side == "w" else "black_ms") or 0)
         if state.get("status") == "playing" and state.get("turn") == side:
@@ -1740,35 +1766,52 @@ class DarkzChess:
         self._panel(437, 7, 195, 452, C["panel"])
         color = self.game_info.get("color", state.get("color", "w"))
         opponent = self.game_info.get("opponent") or {}
-        opponent_name = str(opponent.get("username") or
-            (state.get("players", {}).get("black" if color == "w" else "white", {}).get("username") or "ADVERSÁRIO"))
+        opponent_name = str(
+            self.bot_personality.data["name"] if self.local_game else
+            (opponent.get("username") or
+             (state.get("players", {}).get("black" if color == "w" else "white", {}).get("username") or "ADVERSÁRIO"))
+        )
         own_name = str((self.auth_user or {}).get("username") or "VOCÊ")
         opponent_side = "b" if color == "w" else "w"
         own_side = color
         mode = state.get("mode", self.game_info.get("mode", "casual"))
         g.text("DARKZ CHESS", 450, 18, 10, C["green"], "bold")
-        g.text("RANQUEADA" if mode == "ranked" else "ONLINE CASUAL", 450, 36, 12, C["cream"], "barlow")
-        g.text("10 + 0  ·  RAPID", 450, 53, 7, C["muted"], "bold")
+        if self.local_game:
+            level_name = BOT_LEVELS[self.local_bot_level]["name"]
+            engine_label = "STOCKFISH" if self.local_bot and self.local_bot.engine_kind == "stockfish" else "BOT LOCAL"
+            g.text("BOT " + level_name, 450, 36, 12, C["cream"], "barlow")
+            g.text("SEM INTERNET  ·  SEM ELO", 450, 53, 7, C["muted"], "bold")
+        else:
+            g.text("RANQUEADA" if mode == "ranked" else "ONLINE CASUAL", 450, 36, 12, C["cream"], "barlow")
+            g.text("10 + 0  ·  RAPID", 450, 53, 7, C["muted"], "bold")
         self._fill(449, 70, 171, 72, C["panel2"])
         g.border(449, 70, 171, 72,
                  C["green"] if state.get("turn") == opponent_side and state.get("status") == "playing" else C["edge"],
                  2 if state.get("turn") == opponent_side else 1)
         g.text(opponent_name[:18].upper(), 460, 82, 8, C["cream"], "bold")
-        g.text("PRETAS" if opponent_side == "b" else "BRANCAS", 460, 99, 7, C["muted"], "bold")
-        g.text(self._game_clock(opponent_side), 460, 112, 18, C["cream"], "barlow")
+        g.text("BOT / PRETAS" if self.local_game else ("PRETAS" if opponent_side == "b" else "BRANCAS"),
+               460, 99, 7, C["muted"], "bold")
+        g.text(engine_label if self.local_game else self._game_clock(opponent_side),
+               460, 112, 11 if self.local_game else 18,
+               C["green"] if self.local_game else C["cream"], "barlow")
         self._fill(449, 151, 171, 72, C["panel2"])
         g.border(449, 151, 171, 72,
                  C["green"] if state.get("turn") == own_side and state.get("status") == "playing" else C["edge"],
                  2 if state.get("turn") == own_side else 1)
         g.text(own_name[:18].upper(), 460, 163, 8, C["cream"], "bold")
-        g.text("BRANCAS" if own_side == "w" else "PRETAS", 460, 180, 7, C["muted"], "bold")
-        g.text(self._game_clock(own_side), 460, 193, 18, C["green"], "barlow")
+        g.text("VOCÊ / BRANCAS" if self.local_game else ("BRANCAS" if own_side == "w" else "PRETAS"),
+               460, 180, 7, C["muted"], "bold")
+        own_status = ("BOT PENSANDO..." if self.local_bot_thinking else
+                      ("SUA VEZ" if state.get("turn") == "w" else "VEZ DO BOT")) if self.local_game else self._game_clock(own_side)
+        g.text(own_status, 460, 193, 10 if self.local_game else 18, C["green"], "barlow")
         status = str(state.get("status") or "connecting")
         if status == "waiting_players":
             label = "AGUARDANDO JOGADOR"
         elif status == "playing":
             label = "XEQUE!" if state.get("check") else (
-                "SUA VEZ" if state.get("turn") == own_side else "VEZ DO ADVERSÁRIO")
+                (("BOT PENSANDO..." if self.local_bot_thinking else "SUA VEZ")
+                 if state.get("turn") == "w" else "VEZ DO BOT") if self.local_game else
+                ("SUA VEZ" if state.get("turn") == own_side else "VEZ DO ADVERSÁRIO"))
         elif status == "finished":
             label = "PARTIDA FINALIZADA"
         elif status == "aborted":
@@ -1802,8 +1845,10 @@ class DarkzChess:
             self._fill(0, 0, W, H, (0, 0, 0, 185))
             self._panel(143, 98, 354, 285, C["panel"])
             g.text("MENU DA PARTIDA", 170, 118, 17, C["cream"], "barlow")
-            choices = ["OFERECER EMPATE", "ACEITAR EMPATE", "RECUSAR EMPATE",
-                       "DESISTIR DA PARTIDA", "VOLTAR AO TABULEIRO"]
+            choices = (["RECLAMAR EMPATE", "REINICIAR PARTIDA", "DESISTIR",
+                    "VOLTAR AO MENU", "VOLTAR AO TABULEIRO"] if self.local_game else
+                   ["OFERECER EMPATE", "ACEITAR EMPATE", "RECUSAR EMPATE",
+                    "DESISTIR DA PARTIDA", "VOLTAR AO TABULEIRO"])
             for i, item in enumerate(choices):
                 self._button(168, 151 + i * 37, 302, 31, item, i == self.game_menu_selection)
             g.text("↑ / ↓: MOVER   B: CONFIRMAR   A/Y: FECHAR", 170, 348, 7, C["muted"], "bold")
@@ -2045,6 +2090,7 @@ class DarkzChess:
             except Exception:
                 pass
             self.start_select.reset()
+            self._close_local_bot()
             try:
                 self.audio.close()
             except Exception:
