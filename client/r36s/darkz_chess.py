@@ -115,7 +115,7 @@ class DarkzChess:
         self.last_axis_event = None
         self.last_text_event = None
         self.exit_requested = False
-        self.setting_items = ["board_theme", "animations", "sound", "sound_volume", "sound_muted", "show_coordinates", "logout"]
+        self.setting_items = ["board_theme", "animations", "sound", "sound_volume", "sound_muted", "bot_personality", "bot_dialogue", "show_coordinates", "logout"]
         self.setting_index = 0
         self.online = None
         self.match_state = "idle"
@@ -823,6 +823,8 @@ class DarkzChess:
             "sound": "EFEITOS SONOROS",
             "sound_volume": "VOLUME DOS EFEITOS",
             "sound_muted": "MUDO",
+            "bot_personality": "PERSONALIDADE DO BOT",
+            "bot_dialogue": "FALAS DO OPONENTE",
             "show_coordinates": "COORDENADAS",
             "language": "IDIOMA",
             "logout": "SAIR DA CONTA",
@@ -840,6 +842,9 @@ class DarkzChess:
             return "DARK LOGIN"
         if key == "sound_muted":
             return "SIM" if self.settings.get(key) else "NÃO"
+        if key == "bot_personality":
+            names = {"nova": "NOVA", "brasa": "BRASA", "nox": "MESTRE NOX"}
+            return names.get(self.settings.get(key), "NOVA")
         return "ATIVADO" if self.settings.get(key) else "DESATIVADO"
 
     def _draw_settings(self):
@@ -848,7 +853,7 @@ class DarkzChess:
         g.text("Personalize sua experiência no R36S.", 153, 101, 8, C["muted"])
         self._panel(151, 126, 477, 270)
         for i, key in enumerate(self.setting_items):
-            y = 138 + i * 31
+            y = 136 + i * 27
             active = i == self.setting_index
             self._button(166, y, 447, 31, self._setting_label(key) + "     /     " + self._setting_value(key), active)
         g.text("B: ALTERAR    A: VOLTAR    L1/R1: NAVEGAR", 167, 374, 7, C["muted"], "bold")
@@ -993,6 +998,19 @@ class DarkzChess:
         elif key == "sound":
             self.settings[key] = not bool(self.settings.get(key))
             self.audio.set_enabled(self.settings[key])
+            if self.settings[key]:
+                self.audio.play("menu")
+        elif key == "bot_personality":
+            choices = ("nova", "brasa", "nox")
+            current = self.settings.get(key, "nova")
+            self.settings[key] = choices[(choices.index(current) + (1 if direction >= 0 else -1)) % len(choices)]
+            self.bot_personality = BotPersonality(
+                self.settings[key], enabled=self.settings.get("bot_dialogue", True)
+            )
+            self.audio.play("menu")
+        elif key == "bot_dialogue":
+            self.settings[key] = not bool(self.settings.get(key))
+            self.bot_personality.enabled = self.settings[key]
             if self.settings[key]:
                 self.audio.play("menu")
         elif key == "language":
