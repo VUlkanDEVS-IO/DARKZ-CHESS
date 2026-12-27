@@ -101,6 +101,8 @@ class LocalBotGame(object):
             self.close()
             self.engine = None
             self.engine_kind = "python"
+            # A broken/missing UCI engine must not disable the Python fallback.
+            self.closed = False
 
     def _configure_engine(self):
         available = getattr(self.engine, "options", {})
