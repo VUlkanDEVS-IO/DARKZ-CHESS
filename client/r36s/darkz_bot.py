@@ -282,6 +282,7 @@ class LocalBotGame(object):
 
     def _pgn(self):
         import io
+        import chess.pgn
         game = chess.pgn.Game.from_board(self.board)
         output = io.StringIO()
         print(game, file=output)
