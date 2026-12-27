@@ -1989,20 +1989,25 @@ class DarkzChess:
                     self.axis_state[1] = current
                     if current and current != previous:
                         self.game_menu_selection = max(0, min(4, self.game_menu_selection + current))
+                        self.audio.play("menu")
                 return True
             if et == 0x602:
                 hat = int(event.hat.value)
                 if hat & 0x01:
                     self.game_menu_selection = max(0, self.game_menu_selection - 1)
+                    self.audio.play("menu")
                 elif hat & 0x04:
                     self.game_menu_selection = min(4, self.game_menu_selection + 1)
+                    self.audio.play("menu")
                 return True
             if et == 0x300:
                 key = event.key.keysym.sym
                 if key == 1073741906:
                     self.game_menu_selection = max(0, self.game_menu_selection - 1)
+                    self.audio.play("menu")
                 elif key == 1073741905:
                     self.game_menu_selection = min(4, self.game_menu_selection + 1)
+                    self.audio.play("menu")
                 elif key in (13, 10, 32):
                     self._activate()
                 elif key in (27, 121):
@@ -2069,11 +2074,11 @@ class DarkzChess:
                 self._game_confirm()
             elif button == 0:
                 self._back()
-            elif button == 2:  # physical Y opens the contextual game menu
+            elif button == 3:  # physical Y opens the contextual game menu
                 self.game_menu = True
                 self.game_menu_selection = 0
                 self.audio.play("menu")
-            elif button == 3:  # physical X offers a draw online; no action in local play
+            elif button == 2:  # physical X offers a draw online; no action in local play
                 if self.online and not self.local_game:
                     self.online.send_game({"type": "draw_offer"})
             elif button == 11:
