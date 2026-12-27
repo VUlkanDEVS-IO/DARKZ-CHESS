@@ -853,7 +853,7 @@ class DarkzChess:
         g.text("Personalize sua experiência no R36S.", 153, 101, 8, C["muted"])
         self._panel(151, 126, 477, 270)
         for i, key in enumerate(self.setting_items):
-            y = 136 + i * 27
+            y = 134 + i * 26
             active = i == self.setting_index
             self._button(166, y, 447, 31, self._setting_label(key) + "     /     " + self._setting_value(key), active)
         g.text("B: ALTERAR    A: VOLTAR    L1/R1: NAVEGAR", 167, 374, 7, C["muted"], "bold")
@@ -2128,7 +2128,12 @@ def self_test():
         APP / "darkz_analysis.py",
         APP / "darkz_game_feedback.py",
         APP / "darkz_personalities.py",
+        APP / "darkz_bot.py",
         APP / "chess_settings.py",
+        APP / "vendor" / "chess" / "__init__.py",
+        APP / "vendor" / "chess" / "engine.py",
+        APP / "vendor" / "chess" / "pgn.py",
+        APP / "vendor" / "chess" / "LICENSE.txt",
         APP / "vendor" / "qrcode" / "__init__.py",
         APP / "vendor" / "qrcode" / "main.py",
         APP / "vendor" / "qrcode" / "LICENSE",
