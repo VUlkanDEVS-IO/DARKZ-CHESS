@@ -18,6 +18,8 @@ from darkz_online import OnlineClient, OnlineError
 from darkz_audio import AudioFeedback
 from darkz_game_feedback import MoveAnimation, classify_result, result_actions
 from darkz_analysis import analyze_pgn
+from darkz_bot import LocalBotGame, BOT_LEVELS
+from darkz_personalities import BotPersonality, BOT_PROFILES
 
 APP = Path(__file__).resolve().parent
 ASSETS = APP / "assets"
@@ -80,6 +82,16 @@ class DarkzChess:
         self.result_signature = None
         self.analysis_result = None
         self.analysis_busy = False
+        self.local_game = False
+        self.local_bot = None
+        self.local_bot_thinking = False
+        self.local_bot_level = 1
+        self.local_resigned = False
+        self.local_draw_claimed = False
+        self.bot_personality = BotPersonality(
+            self.settings.get("bot_personality", "nova"),
+            enabled=self.settings.get("bot_dialogue", True)
+        )
         self.messages = queue.Queue()
         self.stage = "login"
         self.page = "home"
@@ -689,22 +701,22 @@ class DarkzChess:
                 g.wrap(self.match_error[:86], 406, 401, 206, 7, C["danger"], "manrope", 2, 2)
             return
 
-        rating = int((self.auth_user or {}).get("rapid_rating") or 1200)
-        games = int((self.auth_user or {}).get("rapid_rated_games") or 0)
-        provisional = games < 30
-        g.text("ESCOLHA O MODO", 406, 138, 11, C["cream"], "barlow")
-        g.text("RANQUEADO", 406, 164, 8, C["green"] if self.page_selection == 0 else C["muted"], "bold")
-        g.text("10 + 0   ·   ALTERA ELO", 406, 180, 7, C["cream"], "bold")
-        self._button(406, 195, 206, 35, "BUSCAR RANQUEADA", self.page_selection == 0,
-                     "ELO %d · %s" % (rating, "PROVISÓRIO" if provisional else "ESTABELECIDO"))
-        g.text("CASUAL", 406, 245, 8, C["orange"] if self.page_selection == 1 else C["muted"], "bold")
-        g.text("10 + 0   ·   SEM ALTERAR ELO", 406, 261, 7, C["cream"], "bold")
-        self._button(406, 276, 206, 35, "BUSCAR CASUAL", self.page_selection == 1,
-                     "Partida não ranqueada")
-        g.text("← / → ALTERNAR   B CONFIRMAR", 406, 332, 6, C["muted"])
-        g.text("Partidas reais contra jogadores DARK LOGIN.", 406, 357, 6, C["muted"], "manrope")
+        g.text("ESCOLHA COMO JOGAR", 406, 138, 11, C["cream"], "barlow")
+        options = (
+            ("RANQUEADA", "ONLINE · 10 + 0 · ALTERA ELO"),
+            ("CASUAL", "ONLINE · 10 + 0 · SEM ELO"),
+            ("BOT FÁCIL", "OFFLINE · PARA APRENDER"),
+            ("BOT NORMAL", "OFFLINE · DESAFIO EQUILIBRADO"),
+            ("BOT FORTE", "OFFLINE · STOCKFISH / ALFA-BETA"),
+        )
+        for index, (label, detail) in enumerate(options):
+            y = 160 + index * 43
+            self._button(406, y, 206, 36, label, self.page_selection == index, detail)
+        g.text("↑ / ↓ OU ← / →  ESCOLHER", 406, 385, 6, C["muted"], "bold")
+        g.text("B: CONFIRMAR", 406, 400, 7, C["cream"], "bold")
         if self.match_error:
-            g.wrap(self.match_error[:86], 406, 401, 206, 7, C["danger"], "manrope", 2, 2)
+            g.wrap(self.match_error[:86], 406, 418, 206, 7, C["danger"], "manrope", 2, 2)
+
     def _draw_friends(self):
         g = self.g
         g.text("AMIGOS", 151, 70, 18, C["cream"], "barlow")
@@ -1022,7 +1034,11 @@ class DarkzChess:
             elif self.match_state in ("joining", "queued", "cancelling"):
                 self._cancel_matchmaking()
             else:
-                self._start_matchmaking(self._selected_match_mode())
+                selected = int(self.page_selection)
+                if selected < 2:
+                    self._start_matchmaking("ranked" if selected == 0 else "casual")
+                else:
+                    self._start_local_bot(selected - 2)
         elif self.page == "friends":
             self._toast("Recursos sociais serão conectados nesta BUILD003.")
         elif self.page == "profile":
@@ -1225,6 +1241,8 @@ class DarkzChess:
             self.game_cursor_row = max(0, min(7, self.game_cursor_row + int(direction)))
         elif self.page == "settings":
             self.setting_index = (self.setting_index + direction) % len(self.setting_items)
+        elif self.page == "play" and self.match_state not in ("joining", "queued", "cancelling"):
+            self.page_selection = (self.page_selection + direction) % 5
         else:
             self.selection = (self.selection + direction) % len(PAGES)
 
@@ -1238,7 +1256,7 @@ class DarkzChess:
             if self._ranked_wait_prompt_visible():
                 self.ranked_wait_choice = (self.ranked_wait_choice + direction) % 2
             elif self.match_state not in ("joining", "queued", "cancelling"):
-                self.page_selection = (self.page_selection + direction) % 2
+                self.page_selection = (self.page_selection + direction) % 5
         elif self.page == "home":
             self.page_selection = 0
     def _selected_match_mode(self):
