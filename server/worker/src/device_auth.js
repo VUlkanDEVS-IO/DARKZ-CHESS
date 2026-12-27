@@ -39,6 +39,12 @@ async function body(request) { return request.json().catch(()=>({})); }
 
 export async function startDeviceAuthorization(request,env) {
   if (await startLimited(request,env)) return json({error:"Too many device login requests. Wait one minute and try again."},429);
+  const now = new Date().toISOString();
+  const staleBefore = new Date(Date.now() - 86400000).toISOString();
+  await env.DB.prepare(
+    "DELETE FROM device_authorizations WHERE expires_at < ? OR " +
+    "(status IN ('denied','consumed','expired') AND created_at < ?)"
+  ).bind(now, staleBefore).run();
   const input=await body(request);
   const label=typeof input.device_label==="string" ? input.device_label.trim().slice(0,64)||"R36S / ArkOS" : "R36S / ArkOS";
   for (let attempt=0;attempt<4;attempt+=1) {
@@ -195,7 +201,7 @@ async function revokeBrowserSession() {
   if (!bearer) return;
   const token = bearer;
   bearer = "";
-  try { await fetch("/api/auth/logout",{method:"POST",headers:{"Authorization":"Bearer "+token,"Content-Type":"application/json"},body:"{}"}); } catch (_) {}
+  try { await fetch("/api/auth/logout",{method:"POST",headers:{"Authorization":"Bearer "+token,"Content-Type":"application/json"},body:"{}",keepalive:true}); } catch (_) {}
 }
 document.getElementById("loginBtn").addEventListener("click",()=>login("login").catch(e=>status(e.message)));
 document.getElementById("registerBtn").addEventListener("click",()=>login("register").catch(e=>status(e.message)));
