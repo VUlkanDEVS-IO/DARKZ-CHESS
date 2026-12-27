@@ -139,35 +139,90 @@ export function deviceVerificationPage() {
 :root{color-scheme:dark;font-family:Inter,system-ui,sans-serif;background:#090e0d;color:#f4f1e6}*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:radial-gradient(ellipse at 50% 0,#183526 0,#090e0d 58%)}main{width:min(100%,500px);background:#151e1a;border:1px solid #35483c;border-radius:22px;padding:28px;box-shadow:0 24px 80px #0008}.brand{font-size:13px;letter-spacing:.18em;color:#91c5a0;font-weight:800}.mark{font-size:30px;font-weight:900;letter-spacing:-.04em;margin:8px 0 4px}.muted{color:#a9b8ab;line-height:1.55}.device{background:#202d25;border:1px solid #465c4b;padding:16px;border-radius:14px;margin:20px 0}.code{font-size:28px;letter-spacing:.12em;color:#b5e2bf;font-weight:900}.field{display:grid;gap:7px;margin:12px 0}label{font-size:12px;color:#bbc9be;font-weight:700}input{width:100%;border-radius:10px;border:1px solid #53675a;background:#09110d;color:#fff;padding:13px 14px;font-size:16px;outline:none}input:focus{border-color:#9ad4a8;box-shadow:0 0 0 3px #9ad4a833}button{border:0;border-radius:10px;padding:13px 16px;background:#9bcaa5;color:#0b1a10;font-weight:900;font-size:15px;cursor:pointer}button.secondary{background:#29382e;color:#ecf4ed;border:1px solid #556a58}button.danger{background:#422a26;color:#ffd6cb;border:1px solid #81544a}.actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}.actions button{flex:1}.hidden{display:none!important}.status{padding:12px;border-radius:10px;background:#202c24;margin-top:15px;min-height:44px;color:#dbe9dd}.small{font-size:12px;color:#91a395;margin-top:16px}
 </style></head><body><main><div class="brand">DARKZ CHESS</div><div class="mark">DARK LOGIN</div><p class="muted">Entre na sua conta pelo celular ou computador para autorizar o R36S. Sua senha nunca é enviada ao portátil.</p>
 <section class="device"><div class="muted">DISPOSITIVO QUE ESTÁ PEDINDO ACESSO</div><div id="deviceName">R36S / ArkOS</div><div class="muted" style="margin-top:12px">CÓDIGO DE VINCULAÇÃO</div><div class="code" id="userCode">--------</div></section>
+<section id="manualCodePanel" class="hidden">
+<div class="field"><label for="manualCode">CÓDIGO MOSTRADO NO R36S</label><input id="manualCode" maxlength="9" autocomplete="one-time-code" placeholder="ABCD-EFGH"></div>
+<button id="verifyCodeBtn" class="secondary">Verificar código</button>
+</section>
 <section id="authPanel"><div class="field"><label for="username">USUÁRIO</label><input id="username" autocomplete="username" maxlength="20" required></div><div class="field"><label for="password">SENHA</label><input id="password" type="password" autocomplete="current-password" minlength="8" maxlength="64" required></div><div class="actions"><button id="loginBtn">Entrar</button><button class="secondary" id="registerBtn">Criar conta</button></div></section>
 <section id="approvePanel" class="hidden"><p id="signedIn" class="muted"></p><p>Confirme que deseja vincular este dispositivo à sua conta DARK LOGIN.</p><div class="actions"><button id="approveBtn">Autorizar R36S</button><button class="danger" id="denyBtn">Não autorizar</button></div></section>
 <div class="status" id="status" role="status">Verificando código...</div><div class="small">O código expira em 10 minutos e só pode ser usado uma vez. Nunca compartilhe sua senha ou códigos de sessão.</div></main>
 <script>
 (() => {
-const params=new URLSearchParams(location.search), raw=(params.get("code")||"").toUpperCase().replace(/[\s-]/g,"");
-const statusNode=document.getElementById("status"), codeNode=document.getElementById("userCode"), authPanel=document.getElementById("authPanel"), approvePanel=document.getElementById("approvePanel");
-let bearer="", code="";
-const status=text=>{statusNode.textContent=text;};
-async function api(path,payload,authorized=false){
-const headers={"Content-Type":"application/json","Accept":"application/json"};if(authorized)headers.Authorization="Bearer "+bearer;
-const response=await fetch(path,{method:"POST",headers,body:JSON.stringify(payload||{})}),data=await response.json().catch(()=>({}));
-if(!response.ok)throw new Error(data.error||("Falha HTTP "+response.status));return data;}
-async function inspect(){
-if(!raw){status("Abra o link completo do QR ou informe o código exibido no R36S.");return;}
-const response=await fetch("/api/device/info?code="+encodeURIComponent(raw),{cache:"no-store"}),data=await response.json().catch(()=>({}));
-if(!response.ok)throw new Error(data.error||"Código inválido ou expirado.");
-code=raw;codeNode.textContent=code.slice(0,4)+"-"+code.slice(4);document.getElementById("deviceName").textContent=data.device_label||"R36S / ArkOS";
-if(data.status!=="pending")throw new Error("Este código não está mais aguardando autorização.");
-status("Código válido. Entre na sua conta para continuar.");}
-async function login(mode){
-const username=document.getElementById("username").value.trim(),password=document.getElementById("password").value;status("Conectando ao DARK LOGIN...");
-const data=await api("/api/auth/"+mode,{username,password});if(!data.token||!data.user)throw new Error("O servidor não retornou uma sessão válida.");
-bearer=data.token;authPanel.classList.add("hidden");approvePanel.classList.remove("hidden");document.getElementById("signedIn").textContent="Conta: "+data.user.username;status("Confira o código e autorize apenas se este R36S for seu.");}
+const params = new URLSearchParams(location.search);
+let suppliedCode = (params.get("code") || "").toUpperCase().replace(/[\\s-]/g,"");
+const statusNode = document.getElementById("status");
+const codeNode = document.getElementById("userCode");
+const authPanel = document.getElementById("authPanel");
+const approvePanel = document.getElementById("approvePanel");
+const manualPanel = document.getElementById("manualCodePanel");
+let bearer = "";
+let code = "";
+const status = text => { statusNode.textContent = text; };
+async function api(path,payload,authorized=false) {
+  const headers = {"Content-Type":"application/json","Accept":"application/json"};
+  if (authorized) headers.Authorization = "Bearer " + bearer;
+  const response = await fetch(path,{method:"POST",headers,body:JSON.stringify(payload || {})});
+  const data = await response.json().catch(()=>({}));
+  if (!response.ok) throw new Error(data.error || ("Falha HTTP " + response.status));
+  return data;
+}
+async function inspect(value) {
+  const normalized = String(value || "").toUpperCase().replace(/[\\s-]/g,"");
+  if (!/^[A-HJ-NP-Z2-9]{8}$/.test(normalized)) throw new Error("Digite os 8 caracteres do código exibido no R36S.");
+  const response = await fetch("/api/device/info?code="+encodeURIComponent(normalized),{cache:"no-store"});
+  const data = await response.json().catch(()=>({}));
+  if (!response.ok) throw new Error(data.error || "Código inválido ou expirado.");
+  code = normalized;
+  codeNode.textContent = code.slice(0,4)+"-"+code.slice(4);
+  document.getElementById("deviceName").textContent = data.device_label || "R36S / ArkOS";
+  if (data.status !== "pending") throw new Error("Este código não está mais aguardando autorização.");
+  manualPanel.classList.add("hidden");
+  status("Código válido. Entre na sua conta para continuar.");
+}
+async function login(mode) {
+  const username=document.getElementById("username").value.trim();
+  const password=document.getElementById("password").value;
+  status("Conectando ao DARK LOGIN...");
+  const data=await api("/api/auth/"+mode,{username,password});
+  if (!data.token || !data.user) throw new Error("O servidor não retornou uma sessão válida.");
+  bearer=data.token;
+  authPanel.classList.add("hidden");
+  approvePanel.classList.remove("hidden");
+  document.getElementById("signedIn").textContent="Conta: "+data.user.username;
+  status("Confira o código e autorize apenas se este R36S for seu.");
+}
+async function revokeBrowserSession() {
+  if (!bearer) return;
+  const token = bearer;
+  bearer = "";
+  try { await fetch("/api/auth/logout",{method:"POST",headers:{"Authorization":"Bearer "+token,"Content-Type":"application/json"},body:"{}"}); } catch (_) {}
+}
 document.getElementById("loginBtn").addEventListener("click",()=>login("login").catch(e=>status(e.message)));
 document.getElementById("registerBtn").addEventListener("click",()=>login("register").catch(e=>status(e.message)));
-document.getElementById("approveBtn").addEventListener("click",async()=>{try{await api("/api/device/approve",{user_code:code},true);status("R36S autorizado. Volte ao portátil: o login será concluído automaticamente.");approvePanel.classList.add("hidden");}catch(e){status(e.message);}});
-document.getElementById("denyBtn").addEventListener("click",async()=>{try{await api("/api/device/deny",{user_code:code},true);status("Solicitação recusada. O R36S não recebeu acesso à sua conta.");approvePanel.classList.add("hidden");}catch(e){status(e.message);}});
-inspect().catch(e=>status(e.message));
+document.getElementById("verifyCodeBtn").addEventListener("click",()=>inspect(document.getElementById("manualCode").value).catch(e=>status(e.message)));
+document.getElementById("approveBtn").addEventListener("click",async()=>{
+  try {
+    await api("/api/device/approve",{user_code:code},true);
+    await revokeBrowserSession();
+    status("R36S autorizado. Volte ao portátil: o login será concluído automaticamente.");
+    approvePanel.classList.add("hidden");
+  } catch(e) { status(e.message); }
+});
+document.getElementById("denyBtn").addEventListener("click",async()=>{
+  try {
+    await api("/api/device/deny",{user_code:code},true);
+    await revokeBrowserSession();
+    status("Solicitação recusada. O R36S não recebeu acesso à sua conta.");
+    approvePanel.classList.add("hidden");
+  } catch(e) { status(e.message); }
+});
+window.addEventListener("pagehide",()=>{ revokeBrowserSession(); });
+if (suppliedCode) {
+  inspect(suppliedCode).catch(e=>status(e.message));
+} else {
+  manualPanel.classList.remove("hidden");
+  status("Digite o código de 8 caracteres exibido no R36S.");
+}
 })();
 </script></body></html>`;
   return new Response(html,{headers:{
