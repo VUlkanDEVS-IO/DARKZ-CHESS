@@ -829,7 +829,7 @@ class DarkzChess:
         elif self.page == "learn":
             self._draw_feature_page("APRENDER", "Aulas, aberturas e finais.", "ACADEMIA DARKZ", "PLANEJADO PARA FUTURA BUILD")
         elif self.page == "analysis":
-            self._draw_feature_page("ANÁLISE", "Estude suas partidas com engine.", "STOCKFISH ANALYSIS", "PLANEJADO PARA FUTURA BUILD")
+            self._draw_analysis()
     def _draw_statusbar(self):
         g = self.g
         self._fill(146, 430, 484, 32, C["top"])
@@ -882,7 +882,15 @@ class DarkzChess:
         self.modal_selection = 0
 
     def _back(self):
+        if self.page == "analysis" and self.analysis_origin == "game":
+            self.stage = "game"
+            self.page = "play"
+            self.result_modal = True
+            return True
         if self.stage == "game":
+            if self.result_modal:
+                self._leave_finished_game()
+                return True
             if self.game_menu:
                 self.game_menu = False
                 return True
@@ -957,6 +965,9 @@ class DarkzChess:
 
     def _activate(self):
         if self.stage == "game":
+            if self.result_modal:
+                self._activate_result_action()
+                return
             if self.game_menu:
                 if self.game_menu_selection == 0:
                     if self.online:
@@ -1649,6 +1660,51 @@ class DarkzChess:
 
     def _handle_game_event(self, event):
         et = int(event.type)
+        if self.result_modal:
+            count = max(1, len(self.result_action_keys))
+            def move_choice(direction):
+                self.result_selection = (self.result_selection + direction) % count
+                self.audio.play("menu")
+            if et in (0x600, 0x650):
+                axis = int(event.axis.axis)
+                if axis == 1:
+                    value = int(event.axis.value)
+                    current = -1 if value < -16000 else (1 if value > 16000 else 0)
+                    previous = self.axis_state[1]
+                    self.axis_state[1] = current
+                    if current and current != previous:
+                        move_choice(current)
+                return True
+            if et == 0x602:
+                hat = int(event.hat.value)
+                if hat & 0x01:
+                    move_choice(-1)
+                elif hat & 0x04:
+                    move_choice(1)
+                return True
+            if et == 0x300:
+                key = event.key.keysym.sym
+                if key == 1073741906:
+                    move_choice(-1)
+                elif key == 1073741905:
+                    move_choice(1)
+                elif key in (13, 10, 32):
+                    self._activate_result_action()
+                elif key in (27, 8):
+                    self._leave_finished_game()
+                return True
+            if et in (0x603, 0x651):
+                button = int(event.button.button)
+                if button == 1:
+                    self._activate_result_action()
+                elif button == 0:
+                    self._leave_finished_game()
+                elif button == 11:
+                    move_choice(-1)
+                elif button == 12:
+                    move_choice(1)
+                return True
+            return True
         if self.game_menu:
             if et in (0x600, 0x650):
                 axis = int(event.axis.axis)
