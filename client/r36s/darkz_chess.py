@@ -239,6 +239,13 @@ class DarkzChess:
         last = current.get("last_move") or {}
         if new_ply > old_ply and last.get("from") and last.get("to"):
             san = str(last.get("san") or "")
+            if self.local_game and last.get("color") == "b":
+                if last.get("check"):
+                    self._bot_say("check")
+                elif last.get("captured"):
+                    self._bot_say("capture")
+                else:
+                    self._bot_say("move")
             old_fen = old.get("fen") or "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR"
             moving_piece = self._piece_from_fen(old_fen, last.get("from"))
             captured_piece = self._piece_from_fen(old_fen, last.get("to"))
@@ -285,8 +292,14 @@ class DarkzChess:
                 self.result_modal = True
                 if self.result_outcome["outcome"] == "win":
                     self.audio.play("win")
+                    if self.local_game:
+                        self._bot_say("loss")
                 elif self.result_outcome["outcome"] == "loss":
                     self.audio.play("loss")
+                    if self.local_game:
+                        self._bot_say("win")
+                elif self.local_game:
+                    self._bot_say("draw")
 
     def _result_choice_label(self, action):
         return {"rematch": "JOGAR NOVAMENTE", "analyze": "ANALISAR PARTIDA",
@@ -478,6 +491,16 @@ class DarkzChess:
                     self.game_connection_lost = True
                     self.game_error = str(error or "Conexão interrompida.")
                     self._toast(self.game_error[:70])
+            elif kind == "local_bot_move":
+                try:
+                    game_id, uci = result
+                    self._apply_local_bot_move(game_id, uci)
+                except Exception as exc:
+                    self.local_bot_thinking = False
+                    self._toast("Erro ao receber lance do bot: " + str(exc)[:46])
+            elif kind == "local_bot_error":
+                self.local_bot_thinking = False
+                self._toast("O bot não conseguiu jogar: " + str(error or "")[:48])
             elif kind == "analysis":
                 self.analysis_busy = False
                 self.analysis_result = result if result else {
@@ -1569,6 +1592,31 @@ class DarkzChess:
         return (file_index, 8 - rank)
 
     def _game_confirm(self):
+        if self.local_game and self.local_bot:
+            state = self.game_state or {}
+            if state.get("status") != "playing":
+                self._toast("Esta partida já terminou.")
+                return
+            if self.local_bot_thinking or state.get("turn") != "w":
+                self._toast("O bot está pensando...")
+                return
+            square = self._game_screen_to_square()
+            if self.game_selected and square in self.game_targets:
+                self._apply_local_player_move(self.game_selected, square)
+                return
+            if self.game_selected == square:
+                self.game_selected = None
+                self.game_targets.clear()
+                return
+            targets = self.local_bot.legal_targets(square)
+            if not targets:
+                self.game_selected = None
+                self.game_targets.clear()
+                self._toast("Selecione uma peça branca com lances legais.")
+                return
+            self.game_selected = square
+            self.game_targets = set(targets)
+            return
         if self.game_connection_lost:
             self._reconnect_game()
             return
