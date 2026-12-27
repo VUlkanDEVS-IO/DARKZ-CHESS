@@ -268,10 +268,10 @@ class DarkzChess:
                 self.audio.play("castle")
             elif captured:
                 self.audio.play("capture")
-            elif "+" in san or "#" in san or current.get("check"):
-                self.audio.play("check")
             else:
                 self.audio.play("move")
+            if "+" in san or "#" in san or current.get("check"):
+                self.audio.play("check")
 
         status = str(current.get("status") or "")
         if status in ("finished", "aborted"):
@@ -1515,6 +1515,7 @@ class DarkzChess:
                 self._bot_say("capture")
             if state.get("check"):
                 self.audio.play("check")
+                self._bot_say("check")
             if state.get("status") == "finished":
                 return
             self._start_local_bot_turn()
@@ -1539,12 +1540,6 @@ class DarkzChess:
             self.game_snapshot_mono = time.monotonic()
             self.game_selected = None
             self.game_targets.clear()
-            if record.get("check"):
-                self._bot_say("check")
-            elif record.get("captured"):
-                self._bot_say("capture")
-            else:
-                self._bot_say("move")
         except Exception as exc:
             self._toast("Falha no lance do bot: " + str(exc)[:50])
 
