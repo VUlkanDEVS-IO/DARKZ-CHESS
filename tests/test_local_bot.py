@@ -40,6 +40,7 @@ class LocalBotTests(unittest.TestCase):
             self.assertEqual(set(game.legal_targets("e2")), {"e3", "e4"})
             self.assertEqual(game.status()["turn"], "w")
             self.assertEqual(game.status()["ply"], 0)
+            self.assertIn("[Result", game.status()["pgn"])
             self.assertEqual(game.engine_kind, "python")
         finally:
             game.close()
