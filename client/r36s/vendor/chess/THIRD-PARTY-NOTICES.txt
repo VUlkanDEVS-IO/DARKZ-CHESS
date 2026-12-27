@@ -1,0 +1,5 @@
+python-chess 0.31.4
+Copyright (C) 2012-2020 Niklas Fiekas
+Source: https://github.com/niklasf/python-chess/tree/v0.31.4
+License: GNU General Public License version 3 or later (GPL-3.0-or-later).
+See LICENSE.txt for the complete license.
