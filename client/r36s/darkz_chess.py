@@ -2155,6 +2155,7 @@ def self_test():
         APP / "darkz_online.py",
         APP / "darkz_audio.py",
         APP / "darkz_analysis.py",
+        APP / "darkz_pgn.py",
         APP / "darkz_game_feedback.py",
         APP / "darkz_personalities.py",
         APP / "darkz_bot.py",
@@ -2194,11 +2195,12 @@ def self_test():
         raise SystemExit("MISSING ASSETS:\n" + "\n".join(missing))
     for path in (
         APP / "darkz_login.py", APP / "darkz_device_auth.py", APP / "darkz_audio.py",
-        APP / "darkz_analysis.py", APP / "darkz_game_feedback.py", APP / "darkz_personalities.py",
+        APP / "darkz_analysis.py", APP / "darkz_pgn.py", APP / "darkz_game_feedback.py", APP / "darkz_personalities.py",
         APP / "darkz_bot.py", APP / "darkz_graphics.py", APP / "darkz_online.py", APP / "darkz_chess.py"
     ):
         compile(path.read_text(encoding="utf-8-sig"), str(path), "exec")
-    print("DARKZ CHESS BUILD 003 DEV SELF-TEST: PASS")
+    print("DARKZ CHESS BUILD 004 DEV SELF-TEST: PASS")
+    print("PGN Studio core: import, multi-game parsing, full variations, navigation and save")
     print("Display: 640x480")
     print("UI: 420px board, animated feedback, endgame result modal and QR login")
     print("Input: B=confirm, A=back, X=profile, Y=system menu, L1/R1=pages, START+SELECT=exit")
