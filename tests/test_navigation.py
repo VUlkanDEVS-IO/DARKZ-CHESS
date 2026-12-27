@@ -42,6 +42,7 @@ class NavigationRegistryTests(unittest.TestCase):
 
     def test_navigation_wraps_from_settings_to_home(self):
         app = object.__new__(darkz_chess.DarkzChess)
+        app.audio = SimpleNamespace(play=lambda event: None)
         app.selection = darkz_chess.PAGES.index("settings")
         app.page = "settings"
         app.page_selection = 7
@@ -55,6 +56,7 @@ class NavigationRegistryTests(unittest.TestCase):
 
     def test_opening_settings_resets_setting_focus(self):
         app = object.__new__(darkz_chess.DarkzChess)
+        app.audio = SimpleNamespace(play=lambda event: None)
         app.selection = darkz_chess.PAGES.index("profile")
         app.page = "profile"
         app.page_selection = 0
