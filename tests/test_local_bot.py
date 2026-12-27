@@ -24,6 +24,11 @@ class FakeEngine:
         self.closed = True
 
 
+class BrokenEngine(FakeEngine):
+    def configure(self, value):
+        raise RuntimeError("engine configure failed")
+
+
 class LocalBotTests(unittest.TestCase):
     def test_three_difficulty_levels_are_defined(self):
         self.assertEqual(len(BOT_LEVELS), 3)
@@ -82,6 +87,17 @@ class LocalBotTests(unittest.TestCase):
         finally:
             game.close()
         self.assertTrue(made[0].closed)
+
+    def test_broken_uci_engine_falls_back_to_python_search(self):
+        game = LocalBotGame(0, engine_factory=BrokenEngine)
+        try:
+            self.assertFalse(game.closed)
+            self.assertIsNone(game.engine)
+            self.assertEqual(game.engine_kind, "python")
+            game.push_player_move("e2", "e4")
+            self.assertIn(game.choose_bot_move(), [move.uci() for move in game.board.legal_moves])
+        finally:
+            game.close()
 
     def test_terminal_status_distinguishes_stalemate(self):
         game = LocalBotGame(0, engine_path="/missing/stockfish")
