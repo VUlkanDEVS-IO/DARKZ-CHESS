@@ -12,9 +12,9 @@
     "test:rating": "node tests/rating_logic.mjs && node tests/rating_settlement.mjs",
     "test:all": "npm run test:engine && npm run test:matchmaking && npm run test:device-auth && npm run test:audio && npm run test:game-feedback && npm run test:analysis && npm run test:rating && npm run test:ranked && npm run test:python",
     "test:ranked": "node tests/ranked_matchmaking.mjs",
-    "test:audio": "python -m unittest discover -s tests -p 'test_audio_settings.py' -v && python -m unittest discover -s tests -p 'test_generated_sfx.py' -v",
-    "test:game-feedback": "python -m unittest discover -s tests -p 'test_game_feedback.py' -v",
-    "test:analysis": "python -m unittest discover -s tests -p 'test_analysis.py' -v"
+    "test:audio": "python -m unittest discover -s tests -p test_audio_settings.py -v && python -m unittest discover -s tests -p test_generated_sfx.py -v",
+    "test:game-feedback": "python -m unittest discover -s tests -p test_game_feedback.py -v",
+    "test:analysis": "python -m unittest discover -s tests -p test_analysis.py -v"
   },
   "dependencies": {
     "chess.js": "1.4.0"
