@@ -808,7 +808,7 @@ class DarkzChess:
         g.text("Personalize sua experiência no R36S.", 153, 101, 8, C["muted"])
         self._panel(151, 126, 477, 270)
         for i, key in enumerate(self.setting_items):
-            y = 143 + i * 37
+            y = 138 + i * 31
             active = i == self.setting_index
             self._button(166, y, 447, 31, self._setting_label(key) + "     /     " + self._setting_value(key), active)
         g.text("B: ALTERAR    A: VOLTAR    L1/R1: NAVEGAR", 167, 374, 7, C["muted"], "bold")
@@ -1843,11 +1843,19 @@ class DarkzChess:
 def self_test():
     required = [
         APP / "darkz_login.py",
+        APP / "darkz_device_auth.py",
         APP / "darkz_controls.py",
         APP / "darkz_graphics.py",
         APP / "darkz_auth.py",
         APP / "darkz_online.py",
+        APP / "darkz_audio.py",
+        APP / "darkz_analysis.py",
+        APP / "darkz_game_feedback.py",
+        APP / "darkz_personalities.py",
         APP / "chess_settings.py",
+        APP / "vendor" / "qrcode" / "__init__.py",
+        APP / "vendor" / "qrcode" / "main.py",
+        APP / "vendor" / "qrcode" / "LICENSE",
         ASSETS / "logo" / "darkz-mark.png",
     ]
     required.extend(ASSETS / "fonts" / name for name in (
@@ -1857,21 +1865,28 @@ def self_test():
     required.extend(ASSETS / "pieces" / "sahne" / (name + ".png") for name in (
         "wk", "wq", "wr", "wb", "wn", "wp", "bk", "bq", "br", "bb", "bn", "bp"
     ))
+    required.extend(ASSETS / "sounds" / (name + ".wav") for name in
+                    ("menu", "move", "capture", "check", "castle", "win", "loss"))
     missing = [str(item) for item in required if not item.is_file()]
     required.extend([APP / "vendor" / "websocket" / "__init__.py"])
     required.extend([APP / "vendor" / "websocket" / "__init__.py"])
     if missing:
         raise SystemExit("MISSING ASSETS:\n" + "\n".join(missing))
-    for path in (APP / "darkz_login.py", APP / "darkz_graphics.py", APP / "darkz_online.py", APP / "darkz_chess.py"):
+    for path in (
+        APP / "darkz_login.py", APP / "darkz_device_auth.py", APP / "darkz_audio.py",
+        APP / "darkz_analysis.py", APP / "darkz_game_feedback.py", APP / "darkz_personalities.py",
+        APP / "darkz_graphics.py", APP / "darkz_online.py", APP / "darkz_chess.py"
+    ):
         compile(path.read_text(encoding="utf-8-sig"), str(path), "exec")
     print("DARKZ CHESS BUILD 003 DEV SELF-TEST: PASS")
     print("Display: 640x480")
-    print("UI: BUILD003 navigation, home, friends and profile foundation")
+    print("UI: 420px board, animated feedback, endgame result modal and QR login")
     print("Input: B=confirm, A=back, X=profile, Y=system menu, L1/R1=pages, START+SELECT=exit")
-    print("Assets: 4 board themes, 12 transparent Sahne pieces, logo and fonts")
+    print("Assets: Sahne PNG pieces, CC0 board themes, QR and 7 original SFX cues")
     print("Authentication and multiplayer API:", darkz_auth.API_BASE)
     print("Online transport: HTTPS matchmaking + hibernatable WebSocket")
     print("Controls: B confirm, A back, D-pad/left stick navigate, Y game menu")
+    print("Analysis: local-only UCI PGN review; no position upload")
     print("All required files present and Python sources compile.")
 
 def main():
