@@ -115,7 +115,7 @@ class DarkzChess:
         self.game_last_ping = 0.0
         self.game_result_toast = False
         self.session = darkz_auth.load_session()
-        self.g.s.SDL_StartTextInput()
+        
         self._start_health_check()
         if self.session:
             self.stage = "boot"
@@ -143,21 +143,6 @@ class DarkzChess:
                 self.messages.put(("restore", None, str(exc)))
         threading.Thread(target=work, daemon=True).start()
 
-    def _start_auth(self, mode: str):
-        if self.auth_busy:
-            return
-        self.auth_busy = True
-        self.auth_error = ""
-        username = self.login_ui.username.strip()
-        password = self.login_ui.password
-        def work():
-            try:
-                result = darkz_auth.authenticate(mode, username, password)
-                self.messages.put(("auth", result, ""))
-            except Exception as exc:
-                self.messages.put(("auth", None, str(exc)))
-        threading.Thread(target=work, daemon=True).start()
-
     def _start_logout(self):
         token = self.auth_token
         if self.online:
@@ -169,12 +154,8 @@ class DarkzChess:
         self.auth_user = None
         self.stage = "login"
         self.page = "home"
-        self.login_ui.username = ""
-        self.login_ui.password = ""
-        self.login_ui.carets = {"username": 0, "password": 0}
-        self.login_ui.focus = "username"
-        self.login_ui.target = "username"
-        self.g.s.SDL_StartTextInput()
+        self.auth_error = ""
+        self.login_ui.start()
         def work():
             try:
                 darkz_auth.logout(token)
@@ -182,13 +163,30 @@ class DarkzChess:
                 log("logout: " + str(exc))
                 darkz_auth.clear_session()
         threading.Thread(target=work, daemon=True).start()
-        self._toast("Sessão encerrada.")
+        self._toast("Sessão encerrada. Escaneie o novo QR para entrar.")
 
     def _toast(self, value: str):
         self.toast = str(value)
         self.toast_until = time.monotonic() + 3.5
 
     def _poll_messages(self):
+        if self.stage == "login":
+            device_result = self.login_ui.poll()
+            if device_result and device_result.get("type") == "authorized":
+                self.auth_token = str(device_result.get("token") or "")
+                self.auth_user = device_result.get("user") or {}
+                self.session = {
+                    "token": self.auth_token,
+                    "username": str(self.auth_user.get("username") or "")
+                }
+                self.online = OnlineClient(self.auth_token)
+                self.stage = "app"
+                self.page = "home"
+                self.modal = None
+                self.login_ui.flow.shutdown()
+                self.g.s.SDL_StopTextInput()
+                self._toast("DARK LOGIN conectado com sucesso. Bem-vindo, " +
+                            str(self.auth_user.get("username") or "") + "!")
         while True:
             try:
                 kind, result, error = self.messages.get_nowait()
@@ -214,7 +212,8 @@ class DarkzChess:
                         self.auth_token = ""
                         self.session = None
                     self.stage = "login"
-                    self.g.s.SDL_StartTextInput()
+                    self.login_ui.status = "SESSÃO EXPIRADA. ESCANEIE O QR PARA ENTRAR."
+                    self.login_ui.start()
                     self.auth_error = str(error)
             elif kind == "auth":
                 self.auth_busy = False
@@ -226,7 +225,6 @@ class DarkzChess:
                     self.page = "home"
                     self.modal = None
                     self.g.s.SDL_StopTextInput()
-                    self.login_ui.password = ""
                     self._toast("DARK LOGIN conectado com sucesso.")
                 else:
                     self.auth_error = str(error)
@@ -845,8 +843,6 @@ class DarkzChess:
             self.start_single_pending = False
             if not was_chord and self.stage == "login":
                 action = self.login_ui.activate()
-                if action == "submit":
-                    self._start_auth(self.login_ui.auth_mode)
         if not self.start_select.held:
             self.start_chord_fired = False
         return True
@@ -897,13 +893,7 @@ class DarkzChess:
                 self._start_restore()
             return True
         if self.stage == "login":
-            action = self.login_ui.handle_event(event)
-            if action == "submit":
-                self._start_auth(self.login_ui.auth_mode)
-            elif action == "mode_changed":
-                self.auth_error = ""
-            elif action == "network":
-                self._start_health_check()
+            self.login_ui.handle_event(event)
             return True
         if self.stage == "game":
             return self._handle_game_event(event)
