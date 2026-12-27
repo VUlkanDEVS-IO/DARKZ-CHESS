@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - build/build003-release
+      - feature/r36s-device-login-game-polish
   workflow_dispatch:
 
 permissions:
@@ -21,39 +22,30 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
-
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-
       - name: Install Node dependencies
         run: npm ci
-
       - name: Run complete test suite
         run: npm run test:all
-
       - name: Compile Python sources
         run: python -m compileall -q client tests
-
       - name: Run client self-test
         run: python client/r36s/darkz_chess.py --self-test
-
       - name: Bundle Cloudflare Worker (no deploy)
         run: npm run build:worker
-
       - name: Assemble R36S development package
         shell: bash
         run: |
           mkdir -p release-build003
           python packaging/r36s/build003/make_zip.py client/r36s release-build003/DARKZ-CHESS-R36S-BUILD003-DEV.zip
-
       - name: Upload R36S installable development ZIP
         uses: actions/upload-artifact@v4
         with:
@@ -75,4 +67,3 @@ jobs:
             tests/
             package.json
             package-lock.json
-
