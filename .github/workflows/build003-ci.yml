@@ -35,8 +35,10 @@ jobs:
         run: npm ci
       - name: Run complete test suite
         run: npm run test:all
+      - name: Generate original SFX assets
+        run: python tools/generate_sfx.py
       - name: Compile Python sources
-        run: python -m compileall -q client tests
+        run: python -m compileall -q client tests tools
       - name: Run client self-test
         run: python client/r36s/darkz_chess.py --self-test
       - name: Bundle Cloudflare Worker (no deploy)
@@ -62,6 +64,7 @@ jobs:
           path: |
             server/worker/worker.bundle.js
             client/r36s/
+            tools/generate_sfx.py
             server/migrations/
             docs/build003/
             tests/
