@@ -69,6 +69,7 @@ class NavigationRegistryTests(unittest.TestCase):
 
     def test_back_from_friends_returns_to_home(self):
         app = object.__new__(darkz_chess.DarkzChess)
+        app.audio = SimpleNamespace(play=lambda event: None)
         app.stage = "app"
         app.modal = None
         app.page = "friends"
@@ -82,6 +83,7 @@ class NavigationRegistryTests(unittest.TestCase):
 
     def test_friends_page_has_an_explicit_development_action_message(self):
         app = object.__new__(darkz_chess.DarkzChess)
+        app.audio = SimpleNamespace(play=lambda event: None)
         app.stage = "app"
         app.modal = None
         app.page = "friends"
@@ -95,6 +97,7 @@ class NavigationRegistryTests(unittest.TestCase):
 
     def test_play_mode_selection_maps_to_ranked_and_casual(self):
         app = object.__new__(darkz_chess.DarkzChess)
+        app.audio = SimpleNamespace(play=lambda event: None)
         app.page_selection = 0
         self.assertEqual(app._selected_match_mode(), "ranked")
         app.page_selection = 1
