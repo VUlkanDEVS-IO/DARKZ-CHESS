@@ -2069,11 +2069,12 @@ class DarkzChess:
                 self._game_confirm()
             elif button == 0:
                 self._back()
-            elif button == 3:
+            elif button == 2:  # physical Y opens the contextual game menu
                 self.game_menu = True
                 self.game_menu_selection = 0
-            elif button == 2:
-                if self.online:
+                self.audio.play("menu")
+            elif button == 3:  # physical X offers a draw online; no action in local play
+                if self.online and not self.local_game:
                     self.online.send_game({"type": "draw_offer"})
             elif button == 11:
                 self._navigate_vertical(-1)
