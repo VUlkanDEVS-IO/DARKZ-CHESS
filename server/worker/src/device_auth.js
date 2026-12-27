@@ -119,7 +119,7 @@ export async function pollDeviceAuthorization(request,env) {
   // D1 batch runs atomically. A competing poll cannot create a second session after status becomes consumed.
   const results=await env.DB.batch([
     env.DB.prepare("INSERT INTO sessions (id,user_id,token_hash,created_at,expires_at,last_seen_at) "+
-      "SELECT ?,user_id,?,?,?,?,? FROM device_authorizations WHERE device_code_hash=? AND status='approved' AND expires_at>?")
+      "SELECT ?,user_id,?,?,?,? FROM device_authorizations WHERE device_code_hash=? AND status='approved' AND expires_at>?")
       .bind(sessionId,await sha(token),created,expires,created,hash,created),
     env.DB.prepare("UPDATE device_authorizations SET status='consumed',consumed_at=? WHERE device_code_hash=? AND status='approved' AND expires_at>? AND EXISTS (SELECT 1 FROM sessions WHERE id=?)")
       .bind(created,hash,created,sessionId)
