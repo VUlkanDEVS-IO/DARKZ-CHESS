@@ -1,0 +1,21 @@
+﻿DARKZ CHESS — BUILD003 / PACOTE DE VALIDAÇÃO
+Alvo: R36S / ArkOS / RK3326 / ARM64 / SDL2 / 640x480
+
+INSTALAÇÃO
+1. Extraia a pasta DARKZ-CHESS para /roms/ports/
+2. No R36S, execute: chmod +x /roms/ports/DARKZ-CHESS/DARKZ-CHESS.sh
+3. Inicie o launcher pelo Ports ou pelo terminal.
+
+REQUISITOS
+- Python 3 no ArkOS
+- Bibliotecas SDL2, SDL2_image e SDL2_ttf
+- Backend de vídeo KMSDRM ou fbcon funcional
+- Rede para DARK LOGIN e multiplayer
+
+ESTADO
+Este é um pacote instalável de desenvolvimento/validação, NÃO uma release final.
+O Worker BUILD003 ainda não foi publicado e a migration 0002 não foi aplicada em staging.
+Ranked/Elo, Amigos, presença, desafios diretos e perfil/histórico completo ainda não foram validados ponta a ponta.
+O cliente mantém o endpoint DARKZ CHESS existente como padrão; não considere os recursos sociais/ranked BUILD003 ativos em produção.
+Este pacote não publica Worker nem altera banco Cloudflare.
+BUILD002 permanece separado e inalterado.

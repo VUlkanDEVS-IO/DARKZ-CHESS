@@ -1,4 +1,4 @@
-﻿name: DARKZ CHESS BUILD003 CI
+name: DARKZ CHESS BUILD003 CI
 
 on:
   push:
@@ -48,6 +48,19 @@ jobs:
       - name: Bundle Cloudflare Worker (no deploy)
         run: npm run build:worker
 
+      - name: Assemble R36S development package
+        shell: bash
+        run: |
+          mkdir -p release-build003
+          python packaging/r36s/build003/make_zip.py client/r36s release-build003/DARKZ-CHESS-R36S-BUILD003-DEV.zip
+
+      - name: Upload R36S installable development ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: DARKZ-CHESS-R36S-BUILD003-DEV
+          if-no-files-found: error
+          retention-days: 14
+          path: release-build003/DARKZ-CHESS-R36S-BUILD003-DEV.zip
       - name: Upload CI validation artifact
         uses: actions/upload-artifact@v4
         with:
