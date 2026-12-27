@@ -2,10 +2,15 @@ DARKZ CHESS BUILD 001 — ASSET NOTICES
 
 Chess piece set: Sahne Chess Pieces
 Source: https://github.com/BarioIsCoding/Sahne-Chess-Checkers-Pieces
-License: MIT. The upstream LICENSE file is included in assets/pieces/sahne/LICENSE.
+License: MIT No Attribution (MIT-0). The upstream LICENSE file is included in assets/pieces/sahne/LICENSE.
 
 Board artwork: Screaming Brain Studios — 2D Chess Pack
 Source: https://opengameart.org/content/2d-chess-pack
 License: CC0 / public domain dedication as stated by the asset author on OpenGameArt.
 
-DARKZ CHESS brand, interface code and project integration are separate from these third-party assets.
+DARKZ CHESS brand, interface code and project integration are separate from these third-party assets. Evaluation-grade symbols and color badges are original DARKZ CHESS UI assets.
+
+Original sound effects:
+- Seven mono PCM WAV cues are original DARKZ CHESS synthesis, reproducible with tools/generate_sfx.py and bundled into CI packages.
+- The sounds are original DARKZ CHESS synthesis, not third-party recordings.
+- Regenerate them during packaging with: python tools/generate_sfx.py

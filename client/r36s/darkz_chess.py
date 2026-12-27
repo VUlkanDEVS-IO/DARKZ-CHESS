@@ -15,6 +15,11 @@ from darkz_controls import StartSelectChord
 from darkz_graphics import Graphics, Rect, Event
 from darkz_login import LoginController
 from darkz_online import OnlineClient, OnlineError
+from darkz_audio import AudioFeedback
+from darkz_game_feedback import MoveAnimation, classify_result, result_actions
+from darkz_analysis import analyze_pgn
+from darkz_bot import LocalBotGame, BOT_LEVELS
+from darkz_personalities import BotPersonality, BOT_PROFILES
 
 APP = Path(__file__).resolve().parent
 ASSETS = APP / "assets"
@@ -65,6 +70,28 @@ class DarkzChess:
             for name in ("wk", "wq", "wr", "wb", "wn", "wp", "bk", "bq", "br", "bb", "bn", "bp")
         }
         self.settings = chess_settings.load_settings()
+        self.audio = AudioFeedback(self.g.s, self.settings)
+        self.move_animation = MoveAnimation()
+        self._animated_piece = None
+        self._animated_move = None
+        self._capture_flash_until = 0.0
+        self.result_modal = False
+        self.result_selection = 0
+        self.result_outcome = None
+        self.result_action_keys = ()
+        self.result_signature = None
+        self.analysis_result = None
+        self.analysis_busy = False
+        self.local_game = False
+        self.local_bot = None
+        self.local_bot_thinking = False
+        self.local_bot_level = 1
+        self.local_resigned = False
+        self.local_draw_claimed = False
+        self.bot_personality = BotPersonality(
+            self.settings.get("bot_personality", "nova"),
+            enabled=self.settings.get("bot_dialogue", True)
+        )
         self.messages = queue.Queue()
         self.stage = "login"
         self.page = "home"
@@ -88,7 +115,7 @@ class DarkzChess:
         self.last_axis_event = None
         self.last_text_event = None
         self.exit_requested = False
-        self.setting_items = ["board_theme", "show_coordinates", "logout"]
+        self.setting_items = ["board_theme", "animations", "sound", "sound_volume", "sound_muted", "bot_personality", "bot_dialogue", "show_coordinates", "logout"]
         self.setting_index = 0
         self.online = None
         self.match_state = "idle"
@@ -114,8 +141,21 @@ class DarkzChess:
         self.game_menu_selection = 0
         self.game_last_ping = 0.0
         self.game_result_toast = False
+        self.move_animation = MoveAnimation()
+        self._animated_piece = None
+        self._animated_move = None
+        self._capture_flash_until = 0.0
+        self.result_modal = False
+        self.result_selection = 0
+        self.result_outcome = None
+        self.result_action_keys = ()
+        self.result_signature = None
+        self.analysis_result = None
+        self.analysis_busy = False
         self.session = darkz_auth.load_session()
-        self.g.s.SDL_StartTextInput()
+        if self.session:
+            self.login_ui.flow.shutdown()
+
         self._start_health_check()
         if self.session:
             self.stage = "boot"
@@ -143,21 +183,6 @@ class DarkzChess:
                 self.messages.put(("restore", None, str(exc)))
         threading.Thread(target=work, daemon=True).start()
 
-    def _start_auth(self, mode: str):
-        if self.auth_busy:
-            return
-        self.auth_busy = True
-        self.auth_error = ""
-        username = self.login_ui.username.strip()
-        password = self.login_ui.password
-        def work():
-            try:
-                result = darkz_auth.authenticate(mode, username, password)
-                self.messages.put(("auth", result, ""))
-            except Exception as exc:
-                self.messages.put(("auth", None, str(exc)))
-        threading.Thread(target=work, daemon=True).start()
-
     def _start_logout(self):
         token = self.auth_token
         if self.online:
@@ -169,12 +194,8 @@ class DarkzChess:
         self.auth_user = None
         self.stage = "login"
         self.page = "home"
-        self.login_ui.username = ""
-        self.login_ui.password = ""
-        self.login_ui.carets = {"username": 0, "password": 0}
-        self.login_ui.focus = "username"
-        self.login_ui.target = "username"
-        self.g.s.SDL_StartTextInput()
+        self.auth_error = ""
+        self.login_ui.start()
         def work():
             try:
                 darkz_auth.logout(token)
@@ -182,13 +203,188 @@ class DarkzChess:
                 log("logout: " + str(exc))
                 darkz_auth.clear_session()
         threading.Thread(target=work, daemon=True).start()
-        self._toast("Sessão encerrada.")
+        self._toast("Sessão encerrada. Escaneie o novo QR para entrar.")
 
     def _toast(self, value: str):
         self.toast = str(value)
         self.toast_until = time.monotonic() + 3.5
 
+    def _toast(self, value: str):
+        self.toast = str(value)
+        self.toast_until = time.monotonic() + 3.5
+
+    @staticmethod
+    def _piece_from_fen(fen, square):
+        if not isinstance(square, str) or len(square) != 2:
+            return None
+        rows = str(fen or "").split(" ", 1)[0].split("/")
+        if len(rows) != 8 or square[0] not in "abcdefgh" or square[1] not in "12345678":
+            return None
+        target_file = ord(square[0]) - ord("a")
+        target_row = 8 - int(square[1])
+        cursor = 0
+        for char in rows[target_row]:
+            if char.isdigit():
+                cursor += int(char)
+            else:
+                if cursor == target_file:
+                    return char
+                cursor += 1
+        return None
+
+    def _apply_game_state_feedback(self, previous, current):
+        if not isinstance(current, dict):
+            return
+        old = previous if isinstance(previous, dict) else {}
+        old_ply = int(old.get("ply") or 0)
+        new_ply = int(current.get("ply") or 0)
+        last = current.get("last_move") or {}
+        if new_ply > old_ply and last.get("from") and last.get("to"):
+            san = str(last.get("san") or "")
+            if self.local_game and last.get("color") == "b":
+                if last.get("check"):
+                    self._bot_say("check")
+                elif last.get("captured"):
+                    self._bot_say("capture")
+                else:
+                    self._bot_say("move")
+            old_fen = old.get("fen") or "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR"
+            moving_piece = self._piece_from_fen(old_fen, last.get("from"))
+            captured_piece = self._piece_from_fen(old_fen, last.get("to"))
+            captured = bool(last.get("captured")) or bool(captured_piece) or ("x" in san)
+            self._animated_piece = moving_piece
+            self._animated_move = dict(last)
+            if self.settings.get("animations", True) and moving_piece:
+                try:
+                    self.move_animation.start(
+                        last, moving_piece, captured=captured, duration=0.20,
+                        black=self.game_info.get("color") == "b"
+                    )
+                except (TypeError, ValueError):
+                    self.move_animation.active = False
+            else:
+                self.move_animation.active = False
+            if captured:
+                self._capture_flash_until = time.monotonic() + 0.55
+            if "O-O" in san:
+                self.audio.play("castle")
+            elif captured:
+                self.audio.play("capture")
+            else:
+                self.audio.play("move")
+            if "+" in san or "#" in san or current.get("check"):
+                self.audio.play("check")
+
+        status = str(current.get("status") or "")
+        if status in ("finished", "aborted"):
+            signature = (
+                str(self.game_info.get("game_id") or ""),
+                str(current.get("result") or ""),
+                str(current.get("result_reason") or ""),
+                status
+            )
+            if signature != self.result_signature:
+                self.result_signature = signature
+                self.result_outcome = classify_result(
+                    current.get("result"), current.get("result_reason"),
+                    player_color=str(self.game_info.get("color") or "w"), status=status
+                )
+                self.result_action_keys = result_actions(self.result_outcome["outcome"])
+                self.result_selection = 0
+                self.result_modal = True
+                if self.result_outcome["outcome"] == "win":
+                    self.audio.play("win")
+                    if self.local_game:
+                        self._bot_say("loss")
+                elif self.result_outcome["outcome"] == "loss":
+                    self.audio.play("loss")
+                    if self.local_game:
+                        self._bot_say("win")
+                elif self.local_game:
+                    self._bot_say("draw")
+
+    def _result_choice_label(self, action):
+        return {"rematch": "JOGAR NOVAMENTE", "analyze": "ANALISAR PARTIDA",
+                "menu": "VOLTAR AO MENU"}.get(action, str(action).upper())
+
+    def _leave_finished_game(self):
+        self._close_local_bot()
+        if self.online:
+            try:
+                self.online.stop_game()
+            except Exception:
+                self.online.close()
+        self.stage = "app"
+        self.page = "home"
+        self.selection = PAGES.index("home")
+        self.page_selection = 0
+        self.result_modal = False
+        self.match_state = "idle"
+        self.match_joined_at = 0
+
+    def _start_analysis(self):
+        pgn = str((self.game_state or {}).get("pgn") or "")
+        self.analysis_busy = True
+        self.analysis_result = None
+        self.analysis_origin = "game" if self.stage == "game" else "menu"
+        self.stage = "app"
+        self.page = "analysis"
+        self.selection = PAGES.index("play")
+        self.page_selection = 0
+        if not pgn:
+            self.analysis_busy = False
+            self.analysis_result = {
+                "available": False,
+                "reason": "O servidor não forneceu o PGN desta partida.",
+                "summary": "PGN indisponível para análise local.",
+                "moves": [], "counts": {}, "plies": 0
+            }
+            return
+        def work():
+            try:
+                result = analyze_pgn(pgn)
+                self.messages.put(("analysis", result, ""))
+            except Exception as exc:
+                self.messages.put(("analysis", None, str(exc)))
+        threading.Thread(target=work, daemon=True, name="darkz-local-analysis").start()
+
+    def _activate_result_action(self):
+        if not self.result_action_keys:
+            return
+        action = self.result_action_keys[self.result_selection]
+        if action == "rematch":
+            if self.local_game:
+                level = self.local_bot_level
+                self._start_local_bot(level)
+                return
+            selected_mode = str(self.game_info.get("mode") or self.match_mode or "casual")
+            self._leave_finished_game()
+            self.page = "play"
+            self.selection = PAGES.index("play")
+            self._start_matchmaking(selected_mode)
+        elif action == "analyze":
+            self._start_analysis()
+        else:
+            self._leave_finished_game()
+
     def _poll_messages(self):
+        if self.stage == "login":
+            device_result = self.login_ui.poll()
+            if device_result and device_result.get("type") == "authorized":
+                self.auth_token = str(device_result.get("token") or "")
+                self.auth_user = device_result.get("user") or {}
+                self.session = {
+                    "token": self.auth_token,
+                    "username": str(self.auth_user.get("username") or "")
+                }
+                self.online = OnlineClient(self.auth_token)
+                self.stage = "app"
+                self.page = "home"
+                self.modal = None
+                self.login_ui.flow.shutdown()
+                self.g.s.SDL_StopTextInput()
+                self._toast("DARK LOGIN conectado com sucesso. Bem-vindo, " +
+                            str(self.auth_user.get("username") or "") + "!")
         while True:
             try:
                 kind, result, error = self.messages.get_nowait()
@@ -214,7 +410,8 @@ class DarkzChess:
                         self.auth_token = ""
                         self.session = None
                     self.stage = "login"
-                    self.g.s.SDL_StartTextInput()
+                    self.login_ui.status = "SESSÃO EXPIRADA. ESCANEIE O QR PARA ENTRAR."
+                    self.login_ui.start()
                     self.auth_error = str(error)
             elif kind == "auth":
                 self.auth_busy = False
@@ -226,7 +423,6 @@ class DarkzChess:
                     self.page = "home"
                     self.modal = None
                     self.g.s.SDL_StopTextInput()
-                    self.login_ui.password = ""
                     self._toast("DARK LOGIN conectado com sucesso.")
                 else:
                     self.auth_error = str(error)
@@ -297,10 +493,32 @@ class DarkzChess:
                     self.game_connection_lost = True
                     self.game_error = str(error or "Conexão interrompida.")
                     self._toast(self.game_error[:70])
+            elif kind == "local_bot_move":
+                try:
+                    game_id, uci = result
+                    self._apply_local_bot_move(game_id, uci)
+                except Exception as exc:
+                    self.local_bot_thinking = False
+                    self._toast("Erro ao receber lance do bot: " + str(exc)[:46])
+            elif kind == "local_bot_error":
+                self.local_bot_thinking = False
+                self._toast("O bot não conseguiu jogar: " + str(error or "")[:48])
+            elif kind == "analysis":
+                self.analysis_busy = False
+                self.analysis_result = result if result else {
+                    "available": False,
+                    "reason": str(error or "Falha na análise local."),
+                    "summary": str(error or "A análise não pôde ser concluída."),
+                    "moves": [], "counts": {}, "plies": 0
+                }
+                if error:
+                    log("local PGN analysis: " + str(error))
             elif kind == "ws_message" and isinstance(result, dict):
                 msg_type = result.get("type")
                 if msg_type == "state":
-                    old_ply = int(self.game_state.get("ply") or 0) if self.game_state else -1
+                    previous_state = self.game_state
+                    self._apply_game_state_feedback(previous_state, result)
+                    old_ply = int(previous_state.get("ply") or 0) if previous_state else -1
                     new_ply = int(result.get("ply") or 0)
                     if old_ply != -1 and new_ply != old_ply:
                         self.game_selected = None
@@ -513,22 +731,22 @@ class DarkzChess:
                 g.wrap(self.match_error[:86], 406, 401, 206, 7, C["danger"], "manrope", 2, 2)
             return
 
-        rating = int((self.auth_user or {}).get("rapid_rating") or 1200)
-        games = int((self.auth_user or {}).get("rapid_rated_games") or 0)
-        provisional = games < 30
-        g.text("ESCOLHA O MODO", 406, 138, 11, C["cream"], "barlow")
-        g.text("RANQUEADO", 406, 164, 8, C["green"] if self.page_selection == 0 else C["muted"], "bold")
-        g.text("10 + 0   ·   ALTERA ELO", 406, 180, 7, C["cream"], "bold")
-        self._button(406, 195, 206, 35, "BUSCAR RANQUEADA", self.page_selection == 0,
-                     "ELO %d · %s" % (rating, "PROVISÓRIO" if provisional else "ESTABELECIDO"))
-        g.text("CASUAL", 406, 245, 8, C["orange"] if self.page_selection == 1 else C["muted"], "bold")
-        g.text("10 + 0   ·   SEM ALTERAR ELO", 406, 261, 7, C["cream"], "bold")
-        self._button(406, 276, 206, 35, "BUSCAR CASUAL", self.page_selection == 1,
-                     "Partida não ranqueada")
-        g.text("← / → ALTERNAR   B CONFIRMAR", 406, 332, 6, C["muted"])
-        g.text("Partidas reais contra jogadores DARK LOGIN.", 406, 357, 6, C["muted"], "manrope")
+        g.text("ESCOLHA COMO JOGAR", 406, 138, 11, C["cream"], "barlow")
+        options = (
+            ("RANQUEADA", "ONLINE · 10 + 0 · ALTERA ELO"),
+            ("CASUAL", "ONLINE · 10 + 0 · SEM ELO"),
+            ("BOT FÁCIL", "OFFLINE · PARA APRENDER"),
+            ("BOT NORMAL", "OFFLINE · DESAFIO EQUILIBRADO"),
+            ("BOT FORTE", "OFFLINE · STOCKFISH / ALFA-BETA"),
+        )
+        for index, (label, detail) in enumerate(options):
+            y = 160 + index * 43
+            self._button(406, y, 206, 36, label, self.page_selection == index, detail)
+        g.text("↑ / ↓ OU ← / →  ESCOLHER", 406, 385, 6, C["muted"], "bold")
+        g.text("B: CONFIRMAR", 406, 400, 7, C["cream"], "bold")
         if self.match_error:
-            g.wrap(self.match_error[:86], 406, 401, 206, 7, C["danger"], "manrope", 2, 2)
+            g.wrap(self.match_error[:86], 406, 418, 206, 7, C["danger"], "manrope", 2, 2)
+
     def _draw_friends(self):
         g = self.g
         g.text("AMIGOS", 151, 70, 18, C["cream"], "barlow")
@@ -601,23 +819,34 @@ class DarkzChess:
 
         g.text("Estatísticas competitivas serão exibidas após a ativação do Elo.", 174, 365, 7, C["muted"])
     def _setting_label(self, key):
-        if key == "board_theme":
-            return "TEMA DO TABULEIRO"
-        if key == "sound":
-            return "EFEITOS SONOROS"
-        if key == "show_coordinates":
-            return "COORDENADAS"
-        if key == "language":
-            return "IDIOMA"
-        return "SAIR DA CONTA"
+        labels = {
+            "board_theme": "TEMA DO TABULEIRO",
+            "animations": "ANIMAÇÕES DE PEÇAS",
+            "sound": "EFEITOS SONOROS",
+            "sound_volume": "VOLUME DOS EFEITOS",
+            "sound_muted": "MUDO",
+            "bot_personality": "PERSONALIDADE DO BOT",
+            "bot_dialogue": "FALAS DO OPONENTE",
+            "show_coordinates": "COORDENADAS",
+            "language": "IDIOMA",
+            "logout": "SAIR DA CONTA",
+        }
+        return labels.get(key, key.upper())
 
     def _setting_value(self, key):
         if key == "board_theme":
             return str(self.settings.get(key, "wood")).upper()
         if key == "language":
             return "PORTUGUÊS" if self.settings.get(key) == "pt-BR" else "ENGLISH"
+        if key == "sound_volume":
+            return "%d%%" % int(self.settings.get(key, 70))
         if key == "logout":
             return "DARK LOGIN"
+        if key == "sound_muted":
+            return "SIM" if self.settings.get(key) else "NÃO"
+        if key == "bot_personality":
+            names = {"nova": "NOVA", "brasa": "BRASA", "nox": "MESTRE NOX"}
+            return names.get(self.settings.get(key), "NOVA")
         return "ATIVADO" if self.settings.get(key) else "DESATIVADO"
 
     def _draw_settings(self):
@@ -626,7 +855,7 @@ class DarkzChess:
         g.text("Personalize sua experiência no R36S.", 153, 101, 8, C["muted"])
         self._panel(151, 126, 477, 270)
         for i, key in enumerate(self.setting_items):
-            y = 143 + i * 37
+            y = 134 + i * 26
             active = i == self.setting_index
             self._button(166, y, 447, 31, self._setting_label(key) + "     /     " + self._setting_value(key), active)
         g.text("B: ALTERAR    A: VOLTAR    L1/R1: NAVEGAR", 167, 374, 7, C["muted"], "bold")
@@ -647,7 +876,7 @@ class DarkzChess:
         elif self.page == "learn":
             self._draw_feature_page("APRENDER", "Aulas, aberturas e finais.", "ACADEMIA DARKZ", "PLANEJADO PARA FUTURA BUILD")
         elif self.page == "analysis":
-            self._draw_feature_page("ANÁLISE", "Estude suas partidas com engine.", "STOCKFISH ANALYSIS", "PLANEJADO PARA FUTURA BUILD")
+            self._draw_analysis()
     def _draw_statusbar(self):
         g = self.g
         self._fill(146, 430, 484, 32, C["top"])
@@ -700,7 +929,15 @@ class DarkzChess:
         self.modal_selection = 0
 
     def _back(self):
+        if self.page == "analysis" and self.analysis_origin == "game":
+            self.stage = "game"
+            self.page = "play"
+            self.result_modal = True
+            return True
         if self.stage == "game":
+            if self.result_modal:
+                self._leave_finished_game()
+                return True
             if self.game_menu:
                 self.game_menu = False
                 return True
@@ -733,6 +970,7 @@ class DarkzChess:
         self.selection = (self.selection + direction) % len(PAGES)
         self.page = PAGES[self.selection]
         self.page_selection = 0
+        self.audio.play("menu")
         if self.page == "settings":
             self.setting_index = 0
 
@@ -751,15 +989,71 @@ class DarkzChess:
             themes = list(chess_settings.BOARD_THEMES)
             idx = themes.index(self.settings.get("board_theme", "wood"))
             self.settings["board_theme"] = themes[(idx + direction) % len(themes)]
+        elif key == "sound_volume":
+            self.settings[key] = max(0, min(100, int(self.settings.get(key, 70)) + int(direction) * 10))
+            self.audio.set_volume(self.settings[key])
+            self.audio.play("menu")
+        elif key == "sound_muted":
+            self.settings[key] = not bool(self.settings.get(key))
+            self.audio.set_muted(self.settings[key])
+            if not self.settings[key]:
+                self.audio.play("menu")
+        elif key == "sound":
+            self.settings[key] = not bool(self.settings.get(key))
+            self.audio.set_enabled(self.settings[key])
+            if self.settings[key]:
+                self.audio.play("menu")
+        elif key == "bot_personality":
+            choices = ("nova", "brasa", "nox")
+            current = self.settings.get(key, "nova")
+            self.settings[key] = choices[(choices.index(current) + (1 if direction >= 0 else -1)) % len(choices)]
+            self.bot_personality = BotPersonality(
+                self.settings[key], enabled=self.settings.get("bot_dialogue", True)
+            )
+            self.audio.play("menu")
+        elif key == "bot_dialogue":
+            self.settings[key] = not bool(self.settings.get(key))
+            self.bot_personality.enabled = self.settings[key]
+            if self.settings[key]:
+                self.audio.play("menu")
         elif key == "language":
             self.settings["language"] = "en" if self.settings.get("language") == "pt-BR" else "pt-BR"
         else:
             self.settings[key] = not bool(self.settings.get(key))
+            if key == "animations" and not self.settings[key]:
+                self.move_animation.active = False
         chess_settings.save_settings(self.settings)
 
     def _activate(self):
         if self.stage == "game":
-            if self.game_menu:
+            if self.result_modal:
+                self._activate_result_action()
+                return
+            if self.game_menu and self.local_game:
+                if self.game_menu_selection == 0:
+                    if self.local_bot and self.local_bot.claim_draw():
+                        previous = self.game_state
+                        state = dict(previous or {})
+                        state.update({"status": "finished", "result": "1/2-1/2",
+                                      "result_reason": "draw_agreement"})
+                        self._apply_game_state_feedback(previous, state)
+                        self.game_state = state
+                        self._toast("Empate reivindicado.")
+                    else:
+                        self._toast("Ainda não é possível reivindicar empate.")
+                elif self.game_menu_selection == 1:
+                    self._start_local_bot(self.local_bot_level)
+                elif self.game_menu_selection == 2:
+                    previous = self.game_state
+                    state = dict(previous or {})
+                    state.update({"status": "finished", "result": "0-1",
+                                  "result_reason": "resignation"})
+                    self._apply_game_state_feedback(previous, state)
+                    self.game_state = state
+                elif self.game_menu_selection == 3:
+                    self._leave_finished_game()
+                self.game_menu = False
+            elif self.game_menu:
                 if self.game_menu_selection == 0:
                     if self.online:
                         self.online.send_game({"type": "draw_offer"})
@@ -813,7 +1107,11 @@ class DarkzChess:
             elif self.match_state in ("joining", "queued", "cancelling"):
                 self._cancel_matchmaking()
             else:
-                self._start_matchmaking(self._selected_match_mode())
+                selected = int(self.page_selection)
+                if selected < 2:
+                    self._start_matchmaking("ranked" if selected == 0 else "casual")
+                else:
+                    self._start_local_bot(selected - 2)
         elif self.page == "friends":
             self._toast("Recursos sociais serão conectados nesta BUILD003.")
         elif self.page == "profile":
@@ -845,8 +1143,6 @@ class DarkzChess:
             self.start_single_pending = False
             if not was_chord and self.stage == "login":
                 action = self.login_ui.activate()
-                if action == "submit":
-                    self._start_auth(self.login_ui.auth_mode)
         if not self.start_select.held:
             self.start_chord_fired = False
         return True
@@ -897,13 +1193,7 @@ class DarkzChess:
                 self._start_restore()
             return True
         if self.stage == "login":
-            action = self.login_ui.handle_event(event)
-            if action == "submit":
-                self._start_auth(self.login_ui.auth_mode)
-            elif action == "mode_changed":
-                self.auth_error = ""
-            elif action == "network":
-                self._start_health_check()
+            self.login_ui.handle_event(event)
             return True
         if self.stage == "game":
             return self._handle_game_event(event)
@@ -1024,8 +1314,13 @@ class DarkzChess:
             self.game_cursor_row = max(0, min(7, self.game_cursor_row + int(direction)))
         elif self.page == "settings":
             self.setting_index = (self.setting_index + direction) % len(self.setting_items)
+            self.audio.play("menu")
+        elif self.page == "play" and self.match_state not in ("joining", "queued", "cancelling"):
+            self.page_selection = (self.page_selection + direction) % 5
+            self.audio.play("menu")
         else:
             self.selection = (self.selection + direction) % len(PAGES)
+            self.audio.play("menu")
 
     def _navigate_horizontal(self, direction):
         direction = -1 if int(direction) < 0 else 1
@@ -1033,13 +1328,17 @@ class DarkzChess:
             self.game_cursor_col = max(0, min(7, self.game_cursor_col + direction))
         elif self.page == "settings":
             self._change_setting(direction)
+            self.audio.play("menu")
         elif self.page == "play":
             if self._ranked_wait_prompt_visible():
                 self.ranked_wait_choice = (self.ranked_wait_choice + direction) % 2
+                self.audio.play("menu")
             elif self.match_state not in ("joining", "queued", "cancelling"):
-                self.page_selection = (self.page_selection + direction) % 2
+                self.page_selection = (self.page_selection + direction) % 5
+                self.audio.play("menu")
         elif self.page == "home":
             self.page_selection = 0
+            self.audio.play("menu")
     def _selected_match_mode(self):
         return "ranked" if int(getattr(self, "page_selection", 0)) == 0 else "casual"
 
@@ -1113,6 +1412,139 @@ class DarkzChess:
                 self.messages.put(("match_cancel", None, str(exc)))
         threading.Thread(target=work, daemon=True).start()
 
+    def _bot_say(self, event):
+        if not self.local_game:
+            return
+        line = self.bot_personality.choose_line(event)
+        if line:
+            self._toast(self.bot_personality.data["name"] + ": " + line)
+
+    def _close_local_bot(self):
+        if self.local_bot is not None:
+            try:
+                self.local_bot.close()
+            except Exception as exc:
+                log("local bot close: " + str(exc))
+        self.local_bot = None
+        self.local_bot_thinking = False
+        self.local_game = False
+
+    def _start_local_bot(self, level=1):
+        self._close_local_bot()
+        self.local_bot_level = max(0, min(len(BOT_LEVELS) - 1, int(level)))
+        try:
+            self.local_bot = LocalBotGame(self.local_bot_level)
+        except Exception as exc:
+            self.local_bot = None
+            self._toast("Não foi possível iniciar o bot: " + str(exc)[:48])
+            return
+        persona = self.settings.get("bot_personality", "nova")
+        self.bot_personality = BotPersonality(
+            persona, enabled=self.settings.get("bot_dialogue", True)
+        )
+        self.local_game = True
+        self.local_resigned = False
+        self.local_draw_claimed = False
+        self.local_bot_thinking = False
+        self.game_info = {
+            "game_id": "local-" + str(int(time.time() * 1000000)),
+            "color": "w",
+            "mode": "local",
+            "local": True,
+            "bot_level": self.local_bot_level,
+            "opponent": {"username": self.bot_personality.data["name"]}
+        }
+        self.game_state = self.local_bot.status()
+        self.game_state["mode"] = "local"
+        self.game_state["players"] = {
+            "white": {"username": str((self.auth_user or {}).get("username") or "VOCÊ")},
+            "black": {"username": self.bot_personality.data["name"]}
+        }
+        self.game_selected = None
+        self.game_targets.clear()
+        self.game_cursor_col = 4
+        self.game_cursor_row = 6
+        self.game_menu = False
+        self.game_menu_selection = 0
+        self.game_result_toast = False
+        self.move_animation = MoveAnimation()
+        self._animated_piece = None
+        self._animated_move = None
+        self._capture_flash_until = 0.0
+        self.result_modal = False
+        self.result_selection = 0
+        self.result_outcome = None
+        self.result_action_keys = ()
+        self.result_signature = None
+        self.game_connection_lost = False
+        self.game_error = ""
+        self.match_state = "idle"
+        self.stage = "game"
+        self.page = "play"
+        self.game_snapshot_mono = time.monotonic()
+        self._bot_say("start")
+        self._toast("Partida offline contra " + self.bot_personality.data["name"] + ". Sem Elo.")
+
+    def _start_local_bot_turn(self):
+        if not self.local_game or not self.local_bot or self.local_bot_thinking:
+            return
+        self.local_bot_thinking = True
+        game = self.local_bot
+        game_id = str(self.game_info.get("game_id") or "")
+        def work():
+            try:
+                move = game.choose_bot_move()
+                self.messages.put(("local_bot_move", (game_id, move), ""))
+            except Exception as exc:
+                self.messages.put(("local_bot_error", None, str(exc)))
+        threading.Thread(target=work, daemon=True, name="darkz-local-bot").start()
+
+    def _apply_local_player_move(self, from_square, to_square):
+        if not self.local_bot or self.local_bot_thinking:
+            return
+        try:
+            previous = self.game_state
+            record = self.local_bot.push_player_move(from_square, to_square)
+            state = self.local_bot.status()
+            state["last_move"] = record
+            state["mode"] = "local"
+            self._apply_game_state_feedback(previous, state)
+            self.game_state = state
+            self.game_snapshot_mono = time.monotonic()
+            self.game_selected = None
+            self.game_targets.clear()
+            if record.get("captured"):
+                self._bot_say("capture")
+            if state.get("check"):
+                self.audio.play("check")
+                self._bot_say("check")
+            if state.get("status") == "finished":
+                return
+            self._start_local_bot_turn()
+        except Exception as exc:
+            self._toast(str(exc)[:70])
+
+    def _apply_local_bot_move(self, game_id, uci):
+        if not self.local_game or not self.local_bot:
+            return
+        if game_id != str(self.game_info.get("game_id") or ""):
+            return
+        self.local_bot_thinking = False
+        try:
+            previous = self.game_state
+            record = self.local_bot.apply_bot_move(uci)
+            state = self.local_bot.status()
+            state["last_move"] = record
+            state["mode"] = "local"
+            state["players"] = (previous or {}).get("players") or {}
+            self._apply_game_state_feedback(previous, state)
+            self.game_state = state
+            self.game_snapshot_mono = time.monotonic()
+            self.game_selected = None
+            self.game_targets.clear()
+        except Exception as exc:
+            self._toast("Falha no lance do bot: " + str(exc)[:50])
+
     def _begin_game(self, match):
         if not isinstance(match, dict) or not match.get("game_id"):
             self.match_state = "error"
@@ -1120,8 +1552,10 @@ class DarkzChess:
             return
         if self.stage == "game" and self.game_info.get("game_id") == match.get("game_id"):
             return
+        self._close_local_bot()
         self.queue_poll_active = False
         self.game_info = dict(match)
+        self.local_game = False
         self.game_state = {}
         self.game_selected = None
         self.game_targets.clear()
@@ -1129,6 +1563,15 @@ class DarkzChess:
         self.game_cursor_row = 6
         self.game_menu = False
         self.game_result_toast = False
+        self.move_animation = MoveAnimation()
+        self._animated_piece = None
+        self._animated_move = None
+        self._capture_flash_until = 0.0
+        self.result_modal = False
+        self.result_selection = 0
+        self.result_outcome = None
+        self.result_action_keys = ()
+        self.result_signature = None
         self.game_connection_lost = False
         self.game_error = ""
         self.match_state = "connecting"
@@ -1196,6 +1639,31 @@ class DarkzChess:
         return (file_index, 8 - rank)
 
     def _game_confirm(self):
+        if self.local_game and self.local_bot:
+            state = self.game_state or {}
+            if state.get("status") != "playing":
+                self._toast("Esta partida já terminou.")
+                return
+            if self.local_bot_thinking or state.get("turn") != "w":
+                self._toast("O bot está pensando...")
+                return
+            square = self._game_screen_to_square()
+            if self.game_selected and square in self.game_targets:
+                self._apply_local_player_move(self.game_selected, square)
+                return
+            if self.game_selected == square:
+                self.game_selected = None
+                self.game_targets.clear()
+                return
+            targets = self.local_bot.legal_targets(square)
+            if not targets:
+                self.game_selected = None
+                self.game_targets.clear()
+                self._toast("Selecione uma peça branca com lances legais.")
+                return
+            self.game_selected = square
+            self.game_targets = set(targets)
+            return
         if self.game_connection_lost:
             self._reconnect_game()
             return
@@ -1235,6 +1703,8 @@ class DarkzChess:
         return "%02d:%02d" % (minutes, seconds)
 
     def _game_clock(self, side):
+        if self.local_game:
+            return "OFFLINE"
         state = self.game_state or {}
         value = int(state.get("white_ms" if side == "w" else "black_ms") or 0)
         if state.get("status") == "playing" and state.get("turn") == side:
@@ -1244,8 +1714,8 @@ class DarkzChess:
     def _draw_game(self):
         g = self.g
         self._fill(0, 0, W, H, C["bg"])
-        self._draw_topbar()
-        x, y, size = 20, 69, 352
+        # A full 420px board with no global top bar leaves room for real board play.
+        x, y, size = 8, 7, 420
         board = self.boards.get(self.settings.get("board_theme", "wood")) or self.boards.get("wood")
         if board:
             g.copy(board, None, Rect(x, y, size, int(size * 552 / 512)))
@@ -1256,6 +1726,10 @@ class DarkzChess:
         black = self.game_info.get("color") == "b"
         state = self.game_state or {}
         last_move = state.get("last_move") or {}
+        anim_position = self.move_animation.position() if self.move_animation.active else None
+        animating = bool(anim_position and not anim_position[3] and self.settings.get("animations", True))
+        anim_target = str((self._animated_move or {}).get("to") or "") if animating else ""
+        check_piece = "k" if state.get("turn") == "b" else "K"
         for screen_row in range(8):
             for screen_col in range(8):
                 fen_row = 7 - screen_row if black else screen_row
@@ -1264,104 +1738,267 @@ class DarkzChess:
                 sx = int(x + screen_col * square_size)
                 sy = int(y + screen_row * square_size)
                 if square in (last_move.get("from"), last_move.get("to")):
-                    g.fill(sx, sy, int(square_size), int(square_size), (211, 167, 72, 90))
+                    g.fill(sx, sy, int(square_size), int(square_size), (211, 167, 72, 110))
+                if square == last_move.get("to") and time.monotonic() < self._capture_flash_until:
+                    g.fill(sx, sy, int(square_size), int(square_size), (225, 103, 77, 95))
                 if square in self.game_targets:
-                    g.fill(sx, sy, int(square_size), int(square_size), (74, 194, 123, 105))
+                    g.fill(sx, sy, int(square_size), int(square_size), (74, 194, 123, 120))
+                    g.fill(sx + int(square_size * 0.38), sy + int(square_size * 0.38),
+                           int(square_size * 0.24), int(square_size * 0.24), (20, 55, 35, 180))
                 if square == self.game_selected:
-                    g.fill(sx, sy, int(square_size), int(square_size), (64, 153, 217, 120))
+                    g.fill(sx, sy, int(square_size), int(square_size), (64, 153, 217, 135))
                 piece = rows[fen_row][fen_col]
+                if state.get("check") and piece == check_piece:
+                    g.fill(sx, sy, int(square_size), int(square_size), (220, 62, 62, 135))
+                    g.border(sx + 1, sy + 1, int(square_size) - 2, int(square_size) - 2, C["danger"], 3)
+                if animating and square == anim_target:
+                    continue
                 if piece != ".":
                     name = ("w" if piece.isupper() else "b") + piece.lower()
                     texture = self.pieces.get(name)
+                    inset = int(square_size * (0.07 if piece.lower() == "p" else 0.09))
                     if texture:
-                        inset = int(square_size * (0.08 if piece.lower() == "p" else 0.10))
-                        g.copy(texture, None, Rect(
-                            sx + inset, sy + inset,
-                            int(square_size) - inset * 2,
-                            int(square_size) - inset * 2
-                        ))
+                        g.copy(texture, None, Rect(sx + inset, sy + inset,
+                            int(square_size) - inset * 2, int(square_size) - inset * 2))
+        if animating and self._animated_piece:
+            col, row, progress, done = anim_position
+            piece = str(self._animated_piece)
+            texture = self.pieces.get(("w" if piece.isupper() else "b") + piece.lower())
+            if texture:
+                inset = int(square_size * (0.07 if piece.lower() == "p" else 0.09))
+                g.copy(texture, None, Rect(
+                    int(x + col * square_size + inset),
+                    int(y + row * square_size + inset),
+                    int(square_size) - inset * 2,
+                    int(square_size) - inset * 2
+                ))
         cursor_x = int(x + self.game_cursor_col * square_size)
         cursor_y = int(y + self.game_cursor_row * square_size)
-        g.border(cursor_x + 1, cursor_y + 1, int(square_size) - 2, int(square_size) - 2, C["cream"], 2)
+        g.border(cursor_x + 1, cursor_y + 1, int(square_size) - 2,
+                 int(square_size) - 2, C["cream"], 3)
+        g.border(cursor_x + 5, cursor_y + 5, int(square_size) - 10,
+                 int(square_size) - 10, C["green"], 1)
         if self.settings.get("show_coordinates", True):
             for i, letter in enumerate("abcdefgh"):
                 sx = 7 - i if black else i
-                g.text(letter.upper(), int(x + sx * square_size + 3), y + size + 3, 7, C["muted"], "bold")
+                g.text(letter.upper(), int(x + sx * square_size + 4), y + size + 3, 7, C["muted"], "bold")
             for i in range(8):
                 rank = i + 1 if black else 8 - i
-                g.text(str(rank), x - 11, int(y + i * square_size + 2), 7, C["muted"], "bold")
-        self._panel(383, 69, 246, 380)
+                g.text(str(rank), x - 6, int(y + i * square_size + 2), 7, C["muted"], "bold")
+
+        self._panel(437, 7, 195, 452, C["panel"])
         color = self.game_info.get("color", state.get("color", "w"))
         opponent = self.game_info.get("opponent") or {}
-        opponent_name = str(opponent.get("username") or (state.get("players", {}).get("black" if color == "w" else "white", {}).get("username") or "ADVERSÁRIO"))
+        opponent_name = str(
+            self.bot_personality.data["name"] if self.local_game else
+            (opponent.get("username") or
+             (state.get("players", {}).get("black" if color == "w" else "white", {}).get("username") or "ADVERSÁRIO"))
+        )
         own_name = str((self.auth_user or {}).get("username") or "VOCÊ")
         opponent_side = "b" if color == "w" else "w"
         own_side = color
-        g.text("PARTIDA RANQUEADA" if state.get("mode", self.game_info.get("mode")) == "ranked" else "PARTIDA CASUAL", 399, 85, 12, C["cream"], "barlow")
-        g.text("10 MINUTOS · 0 INCREMENTO", 399, 103, 7, C["muted"], "bold")
-        self._fill(397, 124, 218, 78, C["panel2"])
-        g.border(397, 124, 218, 78, C["green"] if state.get("turn") == opponent_side and state.get("status") == "playing" else C["edge"], 2 if state.get("turn") == opponent_side else 1)
-        g.text(opponent_name[:22].upper(), 410, 136, 9, C["cream"], "bold")
-        g.text("PRETAS" if opponent_side == "b" else "BRANCAS", 410, 153, 7, C["muted"], "bold")
-        g.text(self._game_clock(opponent_side), 410, 166, 22, C["cream"], "barlow")
-        self._fill(397, 216, 218, 78, C["panel2"])
-        g.border(397, 216, 218, 78, C["green"] if state.get("turn") == own_side and state.get("status") == "playing" else C["edge"], 2 if state.get("turn") == own_side else 1)
-        g.text(own_name[:22].upper(), 410, 228, 9, C["cream"], "bold")
-        g.text("BRANCAS" if own_side == "w" else "PRETAS", 410, 245, 7, C["muted"], "bold")
-        g.text(self._game_clock(own_side), 410, 258, 22, C["green"], "barlow")
+        mode = state.get("mode", self.game_info.get("mode", "casual"))
+        g.text("DARKZ CHESS", 450, 18, 10, C["green"], "bold")
+        if self.local_game:
+            level_name = BOT_LEVELS[self.local_bot_level]["name"]
+            engine_label = "STOCKFISH" if self.local_bot and self.local_bot.engine_kind == "stockfish" else "BOT LOCAL"
+            g.text("BOT " + level_name, 450, 36, 12, C["cream"], "barlow")
+            g.text("SEM INTERNET  ·  SEM ELO", 450, 53, 7, C["muted"], "bold")
+        else:
+            g.text("RANQUEADA" if mode == "ranked" else "ONLINE CASUAL", 450, 36, 12, C["cream"], "barlow")
+            g.text("10 + 0  ·  RAPID", 450, 53, 7, C["muted"], "bold")
+        self._fill(449, 70, 171, 72, C["panel2"])
+        g.border(449, 70, 171, 72,
+                 C["green"] if state.get("turn") == opponent_side and state.get("status") == "playing" else C["edge"],
+                 2 if state.get("turn") == opponent_side else 1)
+        g.text(opponent_name[:18].upper(), 460, 82, 8, C["cream"], "bold")
+        g.text("BOT / PRETAS" if self.local_game else ("PRETAS" if opponent_side == "b" else "BRANCAS"),
+               460, 99, 7, C["muted"], "bold")
+        g.text(engine_label if self.local_game else self._game_clock(opponent_side),
+               460, 112, 11 if self.local_game else 18,
+               C["green"] if self.local_game else C["cream"], "barlow")
+        self._fill(449, 151, 171, 72, C["panel2"])
+        g.border(449, 151, 171, 72,
+                 C["green"] if state.get("turn") == own_side and state.get("status") == "playing" else C["edge"],
+                 2 if state.get("turn") == own_side else 1)
+        g.text(own_name[:18].upper(), 460, 163, 8, C["cream"], "bold")
+        g.text("VOCÊ / BRANCAS" if self.local_game else ("BRANCAS" if own_side == "w" else "PRETAS"),
+               460, 180, 7, C["muted"], "bold")
+        own_status = ("BOT PENSANDO..." if self.local_bot_thinking else
+                      ("SUA VEZ" if state.get("turn") == "w" else "VEZ DO BOT")) if self.local_game else self._game_clock(own_side)
+        g.text(own_status, 460, 193, 10 if self.local_game else 18, C["green"], "barlow")
         status = str(state.get("status") or "connecting")
         if status == "waiting_players":
-            label = "AGUARDANDO ADVERSÁRIO"
+            label = "AGUARDANDO JOGADOR"
         elif status == "playing":
-            if state.get("check"):
-                label = "XEQUE!"
-            else:
-                label = "SUA VEZ" if state.get("turn") == own_side else "VEZ DO ADVERSÁRIO"
+            label = "XEQUE!" if state.get("check") else (
+                (("BOT PENSANDO..." if self.local_bot_thinking else "SUA VEZ")
+                 if state.get("turn") == "w" else "VEZ DO BOT") if self.local_game else
+                ("SUA VEZ" if state.get("turn") == own_side else "VEZ DO ADVERSÁRIO"))
         elif status == "finished":
             label = "PARTIDA FINALIZADA"
         elif status == "aborted":
             label = "PARTIDA CANCELADA"
         else:
             label = "CONECTANDO..."
-        g.text(label, 399, 313, 8, C["green"] if status in ("playing", "waiting_players") else C["muted"], "bold")
-        if state.get("draw_offer_by") and state.get("draw_offer_by") != (self.auth_user or {}).get("id"):
-            g.text("ADVERSÁRIO OFERECEU EMPATE", 399, 332, 7, C["orange"], "bold")
-        elif state.get("draw_offer_by"):
-            g.text("EMPATE OFERECIDO", 399, 332, 7, C["muted"], "bold")
+        g.text(label, 450, 242, 8, C["danger"] if state.get("check") else C["green"], "bold")
         if last_move.get("san"):
-            g.text("ÚLTIMO LANCE", 399, 352, 7, C["muted"], "bold")
-            g.text(str(last_move.get("san")), 399, 365, 10, C["cream"], "bold")
-        if state.get("status") == "finished":
-            g.text("RESULTADO  " + str(state.get("result") or "—"), 399, 388, 10, C["green"], "bold")
-            rating = self.rating_last_change or {}
-            if state.get("settlement_state") == "settled" and rating:
-                delta = int(rating.get("delta") or 0)
-                g.text("RAPID ELO  %d  %s%d" % (
-                    int(rating.get("rating_after") or 0),
-                    "+" if delta > 0 else "", delta
-                ), 399, 406, 8, C["cream"], "bold")
-            else:
-                g.text(str(state.get("result_reason") or "").replace("_", " ").upper()[:26], 399, 406, 7, C["muted"])
-            g.text("A: VOLTAR AO MENU", 399, 431, 8, C["cream"], "bold")
-        elif state.get("status") == "playing":
-            g.text("B: SELECIONAR / MOVER", 399, 418, 7, C["muted"], "bold")
-            g.text("Y: MENU DA PARTIDA", 399, 432, 7, C["muted"], "bold")
-        else:
-            g.text("AGUARDE A CONEXÃO DO OPONENTE", 399, 418, 7, C["muted"], "bold")
-            g.text("A: VOLTAR", 399, 432, 7, C["muted"], "bold")
+            g.text("ÚLTIMO LANCE", 450, 267, 7, C["muted"], "bold")
+            g.text(str(last_move.get("san"))[:16], 450, 282, 13, C["cream"], "bold")
+        rating = self.rating_last_change or {}
+        if state.get("settlement_state") == "settled" and rating:
+            delta = int(rating.get("delta") or 0)
+            g.text("ELO %d  %s%d" % (int(rating.get("rating_after") or 0),
+                "+" if delta > 0 else "", delta), 450, 315, 8, C["green"], "bold")
+        if self.game_connection_lost:
+            g.wrap(self.game_error or "Conexão perdida. Pressione B para reconectar.",
+                   450, 350, 166, 7, C["danger"], "manrope", 3, 2)
+        elif status == "playing":
+            g.text("D-PAD: CURSOR", 450, 365, 7, C["muted"], "bold")
+            g.text("B: SELECIONAR / MOVER", 450, 383, 7, C["cream"], "bold")
+            g.text("Y: MENU DA PARTIDA", 450, 401, 7, C["muted"], "bold")
+            if state.get("draw_offer_by") and state.get("draw_offer_by") != (self.auth_user or {}).get("id"):
+                g.text("OFERTA DE EMPATE", 450, 423, 7, C["orange"], "bold")
+        elif state.get("status") not in ("finished", "aborted"):
+            g.text("AGUARDE A CONEXÃO", 450, 380, 7, C["muted"], "bold")
+            g.text("A: VOLTAR", 450, 400, 7, C["muted"], "bold")
         if self.game_error:
-            g.text(self.game_error[:34], 22, 458, 7, C["danger"], "bold")
+            g.wrap(self.game_error[:70], 450, 430, 170, 7, C["danger"], "manrope", 2, 2)
         if self.game_menu:
             self._fill(0, 0, W, H, (0, 0, 0, 185))
-            self._panel(150, 126, 340, 240, C["panel"])
-            g.text("MENU DA PARTIDA", 176, 148, 17, C["cream"], "barlow")
-            choices = ["OFERECER EMPATE", "ACEITAR EMPATE", "RECUSAR EMPATE", "DESISTIR DA PARTIDA", "VOLTAR AO TABULEIRO"]
+            self._panel(143, 98, 354, 285, C["panel"])
+            g.text("MENU DA PARTIDA", 170, 118, 17, C["cream"], "barlow")
+            choices = (["RECLAMAR EMPATE", "REINICIAR PARTIDA", "DESISTIR",
+                    "VOLTAR AO MENU", "VOLTAR AO TABULEIRO"] if self.local_game else
+                   ["OFERECER EMPATE", "ACEITAR EMPATE", "RECUSAR EMPATE",
+                    "DESISTIR DA PARTIDA", "VOLTAR AO TABULEIRO"])
             for i, item in enumerate(choices):
-                self._button(174, 180 + i * 34, 291, 29, item, i == self.game_menu_selection)
-            g.text("B: CONFIRMAR   A/Y: FECHAR", 176, 357, 8, C["muted"], "bold")
+                self._button(168, 151 + i * 37, 302, 31, item, i == self.game_menu_selection)
+            g.text("↑ / ↓: MOVER   B: CONFIRMAR   A/Y: FECHAR", 170, 348, 7, C["muted"], "bold")
+        if self.result_modal:
+            self._draw_result_modal()
+
+    def _draw_result_modal(self):
+        g = self.g
+        outcome = self.result_outcome or {}
+        title = str(outcome.get("title") or "PARTIDA FINALIZADA")
+        subtitle = str(outcome.get("subtitle") or "")
+        color = C["green"] if outcome.get("outcome") == "win" else (
+            C["danger"] if outcome.get("outcome") == "loss" else C["orange"])
+        self._fill(0, 0, W, H, (0, 0, 0, 200))
+        self._panel(68, 70, 504, 340, C["panel"])
+        g.border(68, 70, 504, 340, color, 2)
+        g.text("RESULTADO DA PARTIDA", 320, 91, 9, C["muted"], "bold", True)
+        g.text(title, 320, 122, 24, color, "barlow", True)
+        g.wrap(subtitle, 112, 165, 416, 9, C["cream"], "manrope", 3, 3)
+        rating = self.rating_last_change or {}
+        if (self.game_state or {}).get("settlement_state") == "settled" and rating:
+            delta = int(rating.get("delta") or 0)
+            g.text("RAPID ELO  %d  ·  %s%d" % (
+                int(rating.get("rating_after") or 0), "+" if delta > 0 else "", delta
+            ), 320, 211, 9, C["green"], "bold", True)
+        choices = [self._result_choice_label(action) for action in self.result_action_keys]
+        for index, label in enumerate(choices):
+            self._button(130, 247 + index * 45, 380, 36, label, index == self.result_selection)
+        g.text("↑ / ↓: ESCOLHER   B: CONFIRMAR   A: MENU", 320, 386, 8, C["muted"], "bold", True)
+
+    def _draw_analysis(self):
+        g = self.g
+        result = self.analysis_result or {}
+        self._fill(0, 0, W, H, C["bg"])
+        g.text("ANÁLISE LOCAL", 151, 70, 19, C["cream"], "barlow")
+        g.text("A partida é analisada no R36S; nenhum PGN é enviado à nuvem.", 153, 95, 7, C["muted"])
+        self._panel(151, 116, 477, 290, C["panel"])
+        if self.analysis_busy:
+            g.text("STOCKFISH ANALISANDO...", 174, 145, 15, C["green"], "barlow")
+            g.text("A análise usa uma thread e memória limitadas.", 174, 176, 8, C["muted"])
+        elif not result.get("available"):
+            g.text("ANÁLISE INDISPONÍVEL", 174, 145, 15, C["orange"], "barlow")
+            g.wrap(str(result.get("reason") or result.get("summary") or "Stockfish local não encontrado."),
+                   174, 178, 425, 9, C["cream"], "manrope", 4, 3)
+            g.text("A partida não foi enviada a nenhum serviço externo.", 174, 250, 8, C["muted"])
+        else:
+            g.text("%d LANCES ANALISADOS" % int(result.get("plies") or 0), 174, 138, 13, C["green"], "barlow")
+            g.wrap(str(result.get("summary") or ""), 174, 163, 425, 8, C["cream"], "manrope", 3, 3)
+            counts = result.get("counts") or {}
+            order = ("brilliant", "great", "best", "good", "inaccuracy", "mistake", "blunder", "book", "unrated")
+            badge_styles = {
+                "brilliant": ("!!", "BRILHANTE", (24, 63, 55, 255), (151, 233, 193, 255)),
+                "great": ("★", "ÓTIMO", (34, 62, 48, 255), (177, 224, 164, 255)),
+                "best": ("✓", "MELHOR", (34, 67, 49, 255), (159, 222, 168, 255)),
+                "good": ("•", "BOM", (46, 55, 42, 255), (214, 218, 177, 255)),
+                "inaccuracy": ("?!", "IMPRECISÃO", (75, 59, 30, 255), (245, 204, 114, 255)),
+                "mistake": ("?", "ERRO", (79, 48, 30, 255), (245, 164, 108, 255)),
+                "blunder": ("??", "BLUNDER", (82, 39, 39, 255), (255, 145, 137, 255)),
+                "book": ("◇", "ABERTURA", (39, 54, 62, 255), (171, 211, 230, 255)),
+                "unrated": ("—", "NÃO AVALIADO", (45, 48, 48, 255), (190, 197, 190, 255)),
+            }
+            for index, key in enumerate(order):
+                count = int(counts.get(key) or 0)
+                if not count:
+                    continue
+                symbol, label, fill, ink = badge_styles[key]
+                bx = 174 + (index % 3) * 140
+                by = 226 + (index // 3) * 24
+                self._fill(bx, by, 130, 19, fill)
+                g.border(bx, by, 130, 19, ink, 1)
+                g.text("%s  %s  %d" % (symbol, label, count), bx + 7, by + 4, 7, ink, "bold")
+            moves = result.get("moves") or []
+            for index, item in enumerate(moves[-4:]):
+                y = 323 + index * 16
+                g.text("%s  %s  %s  %s" % (
+                    str(item.get("ply") or ""), str(item.get("symbol") or ""),
+                    str(item.get("san") or ""), str(item.get("label") or "")
+                ), 174, y, 7, C["muted"], "manrope")
+        g.text("A: VOLTAR AO RESULTADO / MENU", 174, 425, 8, C["cream"], "bold")
 
     def _handle_game_event(self, event):
         et = int(event.type)
+        if self.result_modal:
+            count = max(1, len(self.result_action_keys))
+            def move_choice(direction):
+                self.result_selection = (self.result_selection + direction) % count
+                self.audio.play("menu")
+            if et in (0x600, 0x650):
+                axis = int(event.axis.axis)
+                if axis == 1:
+                    value = int(event.axis.value)
+                    current = -1 if value < -16000 else (1 if value > 16000 else 0)
+                    previous = self.axis_state[1]
+                    self.axis_state[1] = current
+                    if current and current != previous:
+                        move_choice(current)
+                return True
+            if et == 0x602:
+                hat = int(event.hat.value)
+                if hat & 0x01:
+                    move_choice(-1)
+                elif hat & 0x04:
+                    move_choice(1)
+                return True
+            if et == 0x300:
+                key = event.key.keysym.sym
+                if key == 1073741906:
+                    move_choice(-1)
+                elif key == 1073741905:
+                    move_choice(1)
+                elif key in (13, 10, 32):
+                    self._activate_result_action()
+                elif key in (27, 8):
+                    self._leave_finished_game()
+                return True
+            if et in (0x603, 0x651):
+                button = int(event.button.button)
+                if button == 1:
+                    self._activate_result_action()
+                elif button == 0:
+                    self._leave_finished_game()
+                elif button == 11:
+                    move_choice(-1)
+                elif button == 12:
+                    move_choice(1)
+                return True
+            return True
         if self.game_menu:
             if et in (0x600, 0x650):
                 axis = int(event.axis.axis)
@@ -1372,20 +2009,25 @@ class DarkzChess:
                     self.axis_state[1] = current
                     if current and current != previous:
                         self.game_menu_selection = max(0, min(4, self.game_menu_selection + current))
+                        self.audio.play("menu")
                 return True
             if et == 0x602:
                 hat = int(event.hat.value)
                 if hat & 0x01:
                     self.game_menu_selection = max(0, self.game_menu_selection - 1)
+                    self.audio.play("menu")
                 elif hat & 0x04:
                     self.game_menu_selection = min(4, self.game_menu_selection + 1)
+                    self.audio.play("menu")
                 return True
             if et == 0x300:
                 key = event.key.keysym.sym
                 if key == 1073741906:
                     self.game_menu_selection = max(0, self.game_menu_selection - 1)
+                    self.audio.play("menu")
                 elif key == 1073741905:
                     self.game_menu_selection = min(4, self.game_menu_selection + 1)
+                    self.audio.play("menu")
                 elif key in (13, 10, 32):
                     self._activate()
                 elif key in (27, 121):
@@ -1452,11 +2094,12 @@ class DarkzChess:
                 self._game_confirm()
             elif button == 0:
                 self._back()
-            elif button == 3:
+            elif button == 3:  # physical Y opens the contextual game menu
                 self.game_menu = True
                 self.game_menu_selection = 0
-            elif button == 2:
-                if self.online:
+                self.audio.play("menu")
+            elif button == 2:  # physical X offers a draw online; no action in local play
+                if self.online and not self.local_game:
                     self.online.send_game({"type": "draw_offer"})
             elif button == 11:
                 self._navigate_vertical(-1)
@@ -1491,16 +2134,49 @@ class DarkzChess:
             except Exception:
                 pass
             self.start_select.reset()
+            try:
+                self.login_ui.flow.shutdown()
+            except Exception:
+                pass
+            self._close_local_bot()
+            try:
+                self.audio.close()
+            except Exception:
+                pass
             self.g.close()
 
 def self_test():
     required = [
         APP / "darkz_login.py",
+        APP / "darkz_device_auth.py",
         APP / "darkz_controls.py",
         APP / "darkz_graphics.py",
         APP / "darkz_auth.py",
         APP / "darkz_online.py",
+        APP / "darkz_audio.py",
+        APP / "darkz_analysis.py",
+        APP / "darkz_game_feedback.py",
+        APP / "darkz_personalities.py",
+        APP / "darkz_bot.py",
+        APP / "engine" / "stockfish",
+        APP / "engine" / "STOCKFISH-COPYING.txt",
+        APP / "engine" / "STOCKFISH-AUTHORS.txt",
         APP / "chess_settings.py",
+        APP / "vendor" / "chess" / "__init__.py",
+        APP / "vendor" / "chess" / "engine.py",
+        APP / "vendor" / "chess" / "pgn.py",
+        APP / "vendor" / "chess" / "variant.py",
+        APP / "vendor" / "chess" / "polyglot.py",
+        APP / "vendor" / "chess" / "gaviota.py",
+        APP / "vendor" / "chess" / "syzygy.py",
+        APP / "vendor" / "chess" / "LICENSE.txt",
+        APP / "vendor" / "qrcode" / "__init__.py",
+        APP / "vendor" / "qrcode" / "main.py",
+        APP / "vendor" / "qrcode" / "base.py",
+        APP / "vendor" / "qrcode" / "util.py",
+        APP / "vendor" / "qrcode" / "constants.py",
+        APP / "vendor" / "qrcode" / "LUT.py",
+        APP / "vendor" / "qrcode" / "LICENSE",
         ASSETS / "logo" / "darkz-mark.png",
     ]
     required.extend(ASSETS / "fonts" / name for name in (
@@ -1510,21 +2186,27 @@ def self_test():
     required.extend(ASSETS / "pieces" / "sahne" / (name + ".png") for name in (
         "wk", "wq", "wr", "wb", "wn", "wp", "bk", "bq", "br", "bb", "bn", "bp"
     ))
+    required.extend(ASSETS / "sounds" / (name + ".wav") for name in
+                    ("menu", "move", "capture", "check", "castle", "win", "loss"))
     missing = [str(item) for item in required if not item.is_file()]
-    required.extend([APP / "vendor" / "websocket" / "__init__.py"])
     required.extend([APP / "vendor" / "websocket" / "__init__.py"])
     if missing:
         raise SystemExit("MISSING ASSETS:\n" + "\n".join(missing))
-    for path in (APP / "darkz_login.py", APP / "darkz_graphics.py", APP / "darkz_online.py", APP / "darkz_chess.py"):
+    for path in (
+        APP / "darkz_login.py", APP / "darkz_device_auth.py", APP / "darkz_audio.py",
+        APP / "darkz_analysis.py", APP / "darkz_game_feedback.py", APP / "darkz_personalities.py",
+        APP / "darkz_bot.py", APP / "darkz_graphics.py", APP / "darkz_online.py", APP / "darkz_chess.py"
+    ):
         compile(path.read_text(encoding="utf-8-sig"), str(path), "exec")
     print("DARKZ CHESS BUILD 003 DEV SELF-TEST: PASS")
     print("Display: 640x480")
-    print("UI: BUILD003 navigation, home, friends and profile foundation")
+    print("UI: 420px board, animated feedback, endgame result modal and QR login")
     print("Input: B=confirm, A=back, X=profile, Y=system menu, L1/R1=pages, START+SELECT=exit")
-    print("Assets: 4 board themes, 12 transparent Sahne pieces, logo and fonts")
+    print("Assets: Sahne PNG pieces, CC0 board themes, QR and 7 original SFX cues")
     print("Authentication and multiplayer API:", darkz_auth.API_BASE)
     print("Online transport: HTTPS matchmaking + hibernatable WebSocket")
     print("Controls: B confirm, A back, D-pad/left stick navigate, Y game menu")
+    print("Analysis: local-only UCI PGN review; no position upload")
     print("All required files present and Python sources compile.")
 
 def main():

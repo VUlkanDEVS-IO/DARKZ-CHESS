@@ -4,8 +4,9 @@ import { settleFinishedGame } from "./rating_settlement.js";
 import { selectRankedOpponent, queueExpiryMs, RANKED_QUEUE_TTL_MS } from "./ranked_matchmaking.js";
 import { DEFAULT_BASE_MS, DEFAULT_INCREMENT_MS, normalizeMatchOptions, getQueuePosition, assignPlayers, calculateRemainingClocks, freezeGameClocks, isWaitingGameExpired } from "./matchmaking_logic.js";
 import { DurableObject } from "cloudflare:workers";
+import { startDeviceAuthorization, getDeviceAuthorizationInfo, approveDeviceAuthorization, denyDeviceAuthorization, pollDeviceAuthorization, deviceVerificationPage } from "./device_auth.js";
 
-const APP_VERSION = "0.3.0-build003-dev";
+const APP_VERSION = "0.3.1-device-login";
 const SESSION_DAYS = 30;
 const PBKDF2_ITERATIONS = 100000;
 const encoder = new TextEncoder();
@@ -1009,6 +1010,30 @@ export default {
     });
 
     try {
+      if (request.method === "GET" && path === "/device") {
+        return deviceVerificationPage();
+      }
+
+      if (request.method === "POST" && path === "/api/device/start") {
+        return await startDeviceAuthorization(request, env);
+      }
+
+      if (request.method === "GET" && path === "/api/device/info") {
+        return await getDeviceAuthorizationInfo(request, env);
+      }
+
+      if (request.method === "POST" && path === "/api/device/poll") {
+        return await pollDeviceAuthorization(request, env);
+      }
+
+      if (request.method === "POST" && (path === "/api/device/approve" || path === "/api/device/deny")) {
+        const auth = await authenticate(request, env);
+        if (!auth) return json({ error: "DARK LOGIN session required to approve a device." }, 401);
+        return path.endsWith("/approve")
+          ? await approveDeviceAuthorization(request, env, auth.user)
+          : await denyDeviceAuthorization(request, env, auth.user);
+      }
+
       if (request.method === "GET" && path === "/api/health") {
         return json({ ok: true, service: "DARKZ CHESS API", version: APP_VERSION, database: "connected", multiplayer: true });
       }
