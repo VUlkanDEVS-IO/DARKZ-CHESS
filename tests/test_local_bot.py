@@ -32,7 +32,7 @@ class LocalBotTests(unittest.TestCase):
     def test_initial_board_and_legal_targets(self):
         game = LocalBotGame(0, engine_path="/missing/stockfish")
         try:
-            self.assertEqual(game.legal_targets("e2"), ["e3", "e4"])
+            self.assertEqual(set(game.legal_targets("e2")), {"e3", "e4"})
             self.assertEqual(game.status()["turn"], "w")
             self.assertEqual(game.status()["ply"], 0)
             self.assertEqual(game.engine_kind, "python")
@@ -62,7 +62,7 @@ class LocalBotTests(unittest.TestCase):
             state = game.status()
             self.assertEqual(state["turn"], "w")
             self.assertEqual(state["ply"], 2)
-            self.assertIn("e4", state["fen"])
+            self.assertEqual(game.board.piece_at(chess.E4).piece_type, chess.PAWN)
         finally:
             game.close()
 
