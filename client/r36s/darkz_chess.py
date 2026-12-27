@@ -1443,8 +1443,8 @@ class DarkzChess:
     def _draw_game(self):
         g = self.g
         self._fill(0, 0, W, H, C["bg"])
-        self._draw_topbar()
-        x, y, size = 20, 69, 352
+        # A full 420px board with no global top bar leaves room for real board play.
+        x, y, size = 8, 7, 420
         board = self.boards.get(self.settings.get("board_theme", "wood")) or self.boards.get("wood")
         if board:
             g.copy(board, None, Rect(x, y, size, int(size * 552 / 512)))
@@ -1455,6 +1455,10 @@ class DarkzChess:
         black = self.game_info.get("color") == "b"
         state = self.game_state or {}
         last_move = state.get("last_move") or {}
+        anim_position = self.move_animation.position() if self.move_animation.active else None
+        animating = bool(anim_position and not anim_position[3] and self.settings.get("animations", True))
+        anim_target = str((self._animated_move or {}).get("to") or "") if animating else ""
+        check_piece = "k" if state.get("turn") == "b" else "K"
         for screen_row in range(8):
             for screen_col in range(8):
                 fen_row = 7 - screen_row if black else screen_row
@@ -1463,101 +1467,185 @@ class DarkzChess:
                 sx = int(x + screen_col * square_size)
                 sy = int(y + screen_row * square_size)
                 if square in (last_move.get("from"), last_move.get("to")):
-                    g.fill(sx, sy, int(square_size), int(square_size), (211, 167, 72, 90))
+                    g.fill(sx, sy, int(square_size), int(square_size), (211, 167, 72, 110))
+                if square == last_move.get("to") and time.monotonic() < self._capture_flash_until:
+                    g.fill(sx, sy, int(square_size), int(square_size), (225, 103, 77, 95))
                 if square in self.game_targets:
-                    g.fill(sx, sy, int(square_size), int(square_size), (74, 194, 123, 105))
+                    g.fill(sx, sy, int(square_size), int(square_size), (74, 194, 123, 120))
+                    g.fill(sx + int(square_size * 0.38), sy + int(square_size * 0.38),
+                           int(square_size * 0.24), int(square_size * 0.24), (20, 55, 35, 180))
                 if square == self.game_selected:
-                    g.fill(sx, sy, int(square_size), int(square_size), (64, 153, 217, 120))
+                    g.fill(sx, sy, int(square_size), int(square_size), (64, 153, 217, 135))
                 piece = rows[fen_row][fen_col]
+                if state.get("check") and piece == check_piece:
+                    g.fill(sx, sy, int(square_size), int(square_size), (220, 62, 62, 135))
+                    g.border(sx + 1, sy + 1, int(square_size) - 2, int(square_size) - 2, C["danger"], 3)
+                if animating and square == anim_target:
+                    continue
                 if piece != ".":
                     name = ("w" if piece.isupper() else "b") + piece.lower()
                     texture = self.pieces.get(name)
+                    inset = int(square_size * (0.07 if piece.lower() == "p" else 0.09))
                     if texture:
-                        inset = int(square_size * (0.08 if piece.lower() == "p" else 0.10))
-                        g.copy(texture, None, Rect(
-                            sx + inset, sy + inset,
-                            int(square_size) - inset * 2,
-                            int(square_size) - inset * 2
-                        ))
+                        g.copy(texture, None, Rect(sx + inset, sy + inset,
+                            int(square_size) - inset * 2, int(square_size) - inset * 2))
+        if animating and self._animated_piece:
+            col, row, progress, done = anim_position
+            piece = str(self._animated_piece)
+            texture = self.pieces.get(("w" if piece.isupper() else "b") + piece.lower())
+            if texture:
+                inset = int(square_size * (0.07 if piece.lower() == "p" else 0.09))
+                g.copy(texture, None, Rect(
+                    int(x + col * square_size + inset),
+                    int(y + row * square_size + inset),
+                    int(square_size) - inset * 2,
+                    int(square_size) - inset * 2
+                ))
         cursor_x = int(x + self.game_cursor_col * square_size)
         cursor_y = int(y + self.game_cursor_row * square_size)
-        g.border(cursor_x + 1, cursor_y + 1, int(square_size) - 2, int(square_size) - 2, C["cream"], 2)
+        g.border(cursor_x + 1, cursor_y + 1, int(square_size) - 2,
+                 int(square_size) - 2, C["cream"], 3)
+        g.border(cursor_x + 5, cursor_y + 5, int(square_size) - 10,
+                 int(square_size) - 10, C["green"], 1)
         if self.settings.get("show_coordinates", True):
             for i, letter in enumerate("abcdefgh"):
                 sx = 7 - i if black else i
-                g.text(letter.upper(), int(x + sx * square_size + 3), y + size + 3, 7, C["muted"], "bold")
+                g.text(letter.upper(), int(x + sx * square_size + 4), y + size + 3, 7, C["muted"], "bold")
             for i in range(8):
                 rank = i + 1 if black else 8 - i
-                g.text(str(rank), x - 11, int(y + i * square_size + 2), 7, C["muted"], "bold")
-        self._panel(383, 69, 246, 380)
+                g.text(str(rank), x - 6, int(y + i * square_size + 2), 7, C["muted"], "bold")
+
+        self._panel(437, 7, 195, 452, C["panel"])
         color = self.game_info.get("color", state.get("color", "w"))
         opponent = self.game_info.get("opponent") or {}
-        opponent_name = str(opponent.get("username") or (state.get("players", {}).get("black" if color == "w" else "white", {}).get("username") or "ADVERSÁRIO"))
+        opponent_name = str(opponent.get("username") or
+            (state.get("players", {}).get("black" if color == "w" else "white", {}).get("username") or "ADVERSÁRIO"))
         own_name = str((self.auth_user or {}).get("username") or "VOCÊ")
         opponent_side = "b" if color == "w" else "w"
         own_side = color
-        g.text("PARTIDA RANQUEADA" if state.get("mode", self.game_info.get("mode")) == "ranked" else "PARTIDA CASUAL", 399, 85, 12, C["cream"], "barlow")
-        g.text("10 MINUTOS · 0 INCREMENTO", 399, 103, 7, C["muted"], "bold")
-        self._fill(397, 124, 218, 78, C["panel2"])
-        g.border(397, 124, 218, 78, C["green"] if state.get("turn") == opponent_side and state.get("status") == "playing" else C["edge"], 2 if state.get("turn") == opponent_side else 1)
-        g.text(opponent_name[:22].upper(), 410, 136, 9, C["cream"], "bold")
-        g.text("PRETAS" if opponent_side == "b" else "BRANCAS", 410, 153, 7, C["muted"], "bold")
-        g.text(self._game_clock(opponent_side), 410, 166, 22, C["cream"], "barlow")
-        self._fill(397, 216, 218, 78, C["panel2"])
-        g.border(397, 216, 218, 78, C["green"] if state.get("turn") == own_side and state.get("status") == "playing" else C["edge"], 2 if state.get("turn") == own_side else 1)
-        g.text(own_name[:22].upper(), 410, 228, 9, C["cream"], "bold")
-        g.text("BRANCAS" if own_side == "w" else "PRETAS", 410, 245, 7, C["muted"], "bold")
-        g.text(self._game_clock(own_side), 410, 258, 22, C["green"], "barlow")
+        mode = state.get("mode", self.game_info.get("mode", "casual"))
+        g.text("DARKZ CHESS", 450, 18, 10, C["green"], "bold")
+        g.text("RANQUEADA" if mode == "ranked" else "ONLINE CASUAL", 450, 36, 12, C["cream"], "barlow")
+        g.text("10 + 0  ·  RAPID", 450, 53, 7, C["muted"], "bold")
+        self._fill(449, 70, 171, 72, C["panel2"])
+        g.border(449, 70, 171, 72,
+                 C["green"] if state.get("turn") == opponent_side and state.get("status") == "playing" else C["edge"],
+                 2 if state.get("turn") == opponent_side else 1)
+        g.text(opponent_name[:18].upper(), 460, 82, 8, C["cream"], "bold")
+        g.text("PRETAS" if opponent_side == "b" else "BRANCAS", 460, 99, 7, C["muted"], "bold")
+        g.text(self._game_clock(opponent_side), 460, 112, 18, C["cream"], "barlow")
+        self._fill(449, 151, 171, 72, C["panel2"])
+        g.border(449, 151, 171, 72,
+                 C["green"] if state.get("turn") == own_side and state.get("status") == "playing" else C["edge"],
+                 2 if state.get("turn") == own_side else 1)
+        g.text(own_name[:18].upper(), 460, 163, 8, C["cream"], "bold")
+        g.text("BRANCAS" if own_side == "w" else "PRETAS", 460, 180, 7, C["muted"], "bold")
+        g.text(self._game_clock(own_side), 460, 193, 18, C["green"], "barlow")
         status = str(state.get("status") or "connecting")
         if status == "waiting_players":
-            label = "AGUARDANDO ADVERSÁRIO"
+            label = "AGUARDANDO JOGADOR"
         elif status == "playing":
-            if state.get("check"):
-                label = "XEQUE!"
-            else:
-                label = "SUA VEZ" if state.get("turn") == own_side else "VEZ DO ADVERSÁRIO"
+            label = "XEQUE!" if state.get("check") else (
+                "SUA VEZ" if state.get("turn") == own_side else "VEZ DO ADVERSÁRIO")
         elif status == "finished":
             label = "PARTIDA FINALIZADA"
         elif status == "aborted":
             label = "PARTIDA CANCELADA"
         else:
             label = "CONECTANDO..."
-        g.text(label, 399, 313, 8, C["green"] if status in ("playing", "waiting_players") else C["muted"], "bold")
-        if state.get("draw_offer_by") and state.get("draw_offer_by") != (self.auth_user or {}).get("id"):
-            g.text("ADVERSÁRIO OFERECEU EMPATE", 399, 332, 7, C["orange"], "bold")
-        elif state.get("draw_offer_by"):
-            g.text("EMPATE OFERECIDO", 399, 332, 7, C["muted"], "bold")
+        g.text(label, 450, 242, 8, C["danger"] if state.get("check") else C["green"], "bold")
         if last_move.get("san"):
-            g.text("ÚLTIMO LANCE", 399, 352, 7, C["muted"], "bold")
-            g.text(str(last_move.get("san")), 399, 365, 10, C["cream"], "bold")
-        if state.get("status") == "finished":
-            g.text("RESULTADO  " + str(state.get("result") or "—"), 399, 388, 10, C["green"], "bold")
-            rating = self.rating_last_change or {}
-            if state.get("settlement_state") == "settled" and rating:
-                delta = int(rating.get("delta") or 0)
-                g.text("RAPID ELO  %d  %s%d" % (
-                    int(rating.get("rating_after") or 0),
-                    "+" if delta > 0 else "", delta
-                ), 399, 406, 8, C["cream"], "bold")
-            else:
-                g.text(str(state.get("result_reason") or "").replace("_", " ").upper()[:26], 399, 406, 7, C["muted"])
-            g.text("A: VOLTAR AO MENU", 399, 431, 8, C["cream"], "bold")
-        elif state.get("status") == "playing":
-            g.text("B: SELECIONAR / MOVER", 399, 418, 7, C["muted"], "bold")
-            g.text("Y: MENU DA PARTIDA", 399, 432, 7, C["muted"], "bold")
-        else:
-            g.text("AGUARDE A CONEXÃO DO OPONENTE", 399, 418, 7, C["muted"], "bold")
-            g.text("A: VOLTAR", 399, 432, 7, C["muted"], "bold")
+            g.text("ÚLTIMO LANCE", 450, 267, 7, C["muted"], "bold")
+            g.text(str(last_move.get("san"))[:16], 450, 282, 13, C["cream"], "bold")
+        rating = self.rating_last_change or {}
+        if state.get("settlement_state") == "settled" and rating:
+            delta = int(rating.get("delta") or 0)
+            g.text("ELO %d  %s%d" % (int(rating.get("rating_after") or 0),
+                "+" if delta > 0 else "", delta), 450, 315, 8, C["green"], "bold")
+        if self.game_connection_lost:
+            g.wrap(self.game_error or "Conexão perdida. Pressione B para reconectar.",
+                   450, 350, 166, 7, C["danger"], "manrope", 3, 2)
+        elif status == "playing":
+            g.text("D-PAD: CURSOR", 450, 365, 7, C["muted"], "bold")
+            g.text("B: SELECIONAR / MOVER", 450, 383, 7, C["cream"], "bold")
+            g.text("Y: MENU DA PARTIDA", 450, 401, 7, C["muted"], "bold")
+            if state.get("draw_offer_by") and state.get("draw_offer_by") != (self.auth_user or {}).get("id"):
+                g.text("OFERTA DE EMPATE", 450, 423, 7, C["orange"], "bold")
+        elif state.get("status") not in ("finished", "aborted"):
+            g.text("AGUARDE A CONEXÃO", 450, 380, 7, C["muted"], "bold")
+            g.text("A: VOLTAR", 450, 400, 7, C["muted"], "bold")
         if self.game_error:
-            g.text(self.game_error[:34], 22, 458, 7, C["danger"], "bold")
+            g.wrap(self.game_error[:70], 450, 430, 170, 7, C["danger"], "manrope", 2, 2)
         if self.game_menu:
             self._fill(0, 0, W, H, (0, 0, 0, 185))
-            self._panel(150, 126, 340, 240, C["panel"])
-            g.text("MENU DA PARTIDA", 176, 148, 17, C["cream"], "barlow")
-            choices = ["OFERECER EMPATE", "ACEITAR EMPATE", "RECUSAR EMPATE", "DESISTIR DA PARTIDA", "VOLTAR AO TABULEIRO"]
+            self._panel(143, 98, 354, 285, C["panel"])
+            g.text("MENU DA PARTIDA", 170, 118, 17, C["cream"], "barlow")
+            choices = ["OFERECER EMPATE", "ACEITAR EMPATE", "RECUSAR EMPATE",
+                       "DESISTIR DA PARTIDA", "VOLTAR AO TABULEIRO"]
             for i, item in enumerate(choices):
-                self._button(174, 180 + i * 34, 291, 29, item, i == self.game_menu_selection)
-            g.text("B: CONFIRMAR   A/Y: FECHAR", 176, 357, 8, C["muted"], "bold")
+                self._button(168, 151 + i * 37, 302, 31, item, i == self.game_menu_selection)
+            g.text("↑ / ↓: MOVER   B: CONFIRMAR   A/Y: FECHAR", 170, 348, 7, C["muted"], "bold")
+        if self.result_modal:
+            self._draw_result_modal()
+
+    def _draw_result_modal(self):
+        g = self.g
+        outcome = self.result_outcome or {}
+        title = str(outcome.get("title") or "PARTIDA FINALIZADA")
+        subtitle = str(outcome.get("subtitle") or "")
+        color = C["green"] if outcome.get("outcome") == "win" else (
+            C["danger"] if outcome.get("outcome") == "loss" else C["orange"])
+        self._fill(0, 0, W, H, (0, 0, 0, 200))
+        self._panel(68, 70, 504, 340, C["panel"])
+        g.border(68, 70, 504, 340, color, 2)
+        g.text("RESULTADO DA PARTIDA", 320, 91, 9, C["muted"], "bold", True)
+        g.text(title, 320, 122, 24, color, "barlow", True)
+        g.wrap(subtitle, 112, 165, 416, 9, C["cream"], "manrope", 3, 3)
+        rating = self.rating_last_change or {}
+        if (self.game_state or {}).get("settlement_state") == "settled" and rating:
+            delta = int(rating.get("delta") or 0)
+            g.text("RAPID ELO  %d  ·  %s%d" % (
+                int(rating.get("rating_after") or 0), "+" if delta > 0 else "", delta
+            ), 320, 211, 9, C["green"], "bold", True)
+        choices = [self._result_choice_label(action) for action in self.result_action_keys]
+        for index, label in enumerate(choices):
+            self._button(130, 247 + index * 45, 380, 36, label, index == self.result_selection)
+        g.text("↑ / ↓: ESCOLHER   B: CONFIRMAR   A: MENU", 320, 386, 8, C["muted"], "bold", True)
+
+    def _draw_analysis(self):
+        g = self.g
+        result = self.analysis_result or {}
+        self._fill(0, 0, W, H, C["bg"])
+        g.text("ANÁLISE LOCAL", 151, 70, 19, C["cream"], "barlow")
+        g.text("A partida é analisada no R36S; nenhum PGN é enviado à nuvem.", 153, 95, 7, C["muted"])
+        self._panel(151, 116, 477, 290, C["panel"])
+        if self.analysis_busy:
+            g.text("STOCKFISH ANALISANDO...", 174, 145, 15, C["green"], "barlow")
+            g.text("A análise usa uma thread e memória limitadas.", 174, 176, 8, C["muted"])
+        elif not result.get("available"):
+            g.text("ANÁLISE INDISPONÍVEL", 174, 145, 15, C["orange"], "barlow")
+            g.wrap(str(result.get("reason") or result.get("summary") or "Stockfish local não encontrado."),
+                   174, 178, 425, 9, C["cream"], "manrope", 4, 3)
+            g.text("A partida não foi enviada a nenhum serviço externo.", 174, 250, 8, C["muted"])
+        else:
+            g.text("%d LANCES ANALISADOS" % int(result.get("plies") or 0), 174, 138, 13, C["green"], "barlow")
+            g.wrap(str(result.get("summary") or ""), 174, 163, 425, 8, C["cream"], "manrope", 3, 3)
+            counts = result.get("counts") or {}
+            order = ("brilliant", "great", "best", "good", "inaccuracy", "mistake", "blunder")
+            labels = {"brilliant":"!! BRILHANTE", "great":"★ ÓTIMO", "best":"✓ MELHOR",
+                      "good":"• BOM", "inaccuracy":"?! IMPRECISÃO", "mistake":"? ERRO", "blunder":"?? BLUNDER"}
+            for index, key in enumerate(order):
+                if counts.get(key):
+                    g.text("%s  %d" % (labels[key], int(counts[key])), 174 + (index % 2) * 210,
+                           228 + (index // 2) * 23, 8, C["cream"], "bold")
+            moves = result.get("moves") or []
+            for index, item in enumerate(moves[-4:]):
+                y = 321 + index * 16
+                g.text("%s  %s  %s" % (
+                    str(item.get("ply") or ""), str(item.get("san") or ""),
+                    str(item.get("label") or "")
+                ), 174, y, 7, C["muted"], "manrope")
+        g.text("A: VOLTAR AO RESULTADO / MENU", 174, 425, 8, C["cream"], "bold")
 
     def _handle_game_event(self, event):
         et = int(event.type)
