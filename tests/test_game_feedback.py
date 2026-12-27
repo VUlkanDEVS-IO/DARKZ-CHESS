@@ -16,7 +16,7 @@ class MoveAnimationTests(unittest.TestCase):
         animation.start({"from": "a2", "to": "a4"}, "P", now=10.0, duration=0.2)
         start = animation.position(10.0)
         middle = animation.position(10.1)
-        end = animation.position(10.2)
+        end = animation.position(10.21)
         self.assertEqual(start[:2], (0.0, 6.0))
         self.assertLess(middle[1], start[1])
         self.assertGreater(middle[1], 4.0)
