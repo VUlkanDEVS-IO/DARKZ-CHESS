@@ -11,6 +11,7 @@ SOUND_DIR = APP_DIR / "assets" / "sounds"
 AUDIO_S16LSB = 0x8010
 AUDIO_RATE = 22050
 AUDIO_SAMPLES = 512
+SDL_INIT_AUDIO = 0x00000010
 
 EVENT_FILES = {
     "menu": "menu.wav",
@@ -64,6 +65,7 @@ class AudioFeedback:
         self.sound_dir = Path(sound_dir) if sound_dir else SOUND_DIR
         self.device = 0
         self.available = False
+        self._audio_subsystem_initialized = False
         self._cache = {}
         self._last_played = {}
         self.volume = max(0, min(100, int(self.settings.get("sound_volume", 70))))
@@ -74,6 +76,12 @@ class AudioFeedback:
 
     def _open(self):
         try:
+            self.sdl.SDL_InitSubSystem.argtypes = [ctypes.c_uint32]
+            self.sdl.SDL_InitSubSystem.restype = ctypes.c_int
+            self.sdl.SDL_QuitSubSystem.argtypes = [ctypes.c_uint32]
+            if self.sdl.SDL_InitSubSystem(SDL_INIT_AUDIO) != 0:
+                return
+            self._audio_subsystem_initialized = True
             desired = SDL_AudioSpec()
             obtained = SDL_AudioSpec()
             desired.freq = AUDIO_RATE
@@ -100,6 +108,12 @@ class AudioFeedback:
         except Exception:
             self.device = 0
             self.available = False
+            if self._audio_subsystem_initialized:
+                try:
+                    self.sdl.SDL_QuitSubSystem(SDL_INIT_AUDIO)
+                except Exception:
+                    pass
+                self._audio_subsystem_initialized = False
 
     def set_volume(self, value):
         try:
@@ -158,3 +172,9 @@ class AudioFeedback:
                 pass
         self.device = 0
         self.available = False
+        if self._audio_subsystem_initialized:
+            try:
+                self.sdl.SDL_QuitSubSystem(SDL_INIT_AUDIO)
+            except Exception:
+                pass
+            self._audio_subsystem_initialized = False
