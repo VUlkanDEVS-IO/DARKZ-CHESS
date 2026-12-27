@@ -1,0 +1,21 @@
+{
+  "name": "darkz-chess",
+  "version": "0.3.0-dev",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:worker": "esbuild server/worker/src/worker.js --bundle --minify --format=esm --platform=browser --target=es2022 --external:cloudflare:workers --outfile=server/worker/worker.bundle.js",
+    "test:engine": "node tests/chess_engine.mjs",
+    "test:matchmaking": "node tests/matchmaking_logic.mjs",
+    "test:python": "python -m unittest discover -s tests -v",
+    "test:rating": "node tests/rating_logic.mjs && node tests/rating_settlement.mjs",
+    "test:all": "npm run test:engine && npm run test:matchmaking && npm run test:rating && npm run test:ranked && npm run test:python",
+    "test:ranked": "node tests/ranked_matchmaking.mjs"
+  },
+  "dependencies": {
+    "chess.js": "1.4.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

@@ -1,0 +1,1545 @@
+from __future__ import annotations
+import argparse
+import json
+import os
+import queue
+import sys
+import threading
+import time
+import traceback
+from pathlib import Path
+
+import darkz_auth
+import chess_settings
+from darkz_controls import StartSelectChord
+from darkz_graphics import Graphics, Rect, Event
+from darkz_login import LoginController
+from darkz_online import OnlineClient, OnlineError
+
+APP = Path(__file__).resolve().parent
+ASSETS = APP / "assets"
+W, H = 640, 480
+BUILD = "BUILD 003 · DEV"
+PAGES = ("home", "play", "friends", "profile", "settings")
+LABELS = {
+    "pt-BR": ("INÍCIO", "JOGAR", "AMIGOS", "PERFIL", "CONFIG."),
+    "en": ("HOME", "PLAY", "FRIENDS", "PROFILE", "SETTINGS"),
+}
+C = {
+    "bg": (15, 19, 18, 255),
+    "top": (19, 25, 23, 255),
+    "panel": (25, 33, 30, 255),
+    "panel2": (31, 42, 37, 255),
+    "edge": (58, 76, 66, 255),
+    "green": (101, 157, 119, 255),
+    "green2": (56, 103, 74, 255),
+    "green_dark": (32, 67, 48, 255),
+    "cream": (240, 238, 222, 255),
+    "muted": (158, 174, 163, 255),
+    "orange": (225, 103, 77, 255),
+    "danger": (232, 101, 94, 255),
+    "black": (8, 12, 11, 255),
+}
+FEN_ROWS = ("rnbqkbnr", "pppppppp", "........", "........", "........", "........", "PPPPPPPP", "RNBQKBNR")
+
+def log(message: str) -> None:
+    try:
+        path = Path.home() / ".config" / "darkz-chess" / "client.log"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write(time.strftime("%Y-%m-%d %H:%M:%S ") + str(message) + "\n")
+    except OSError:
+        pass
+
+class DarkzChess:
+    def __init__(self):
+        self.g = Graphics()
+        self.login_ui = LoginController()
+        self.logo = self.g.image(ASSETS / "logo" / "darkz-mark.png")
+        self.boards = {
+            name: self.g.image(ASSETS / "boards" / (name + ".png"))
+            for name in chess_settings.BOARD_THEMES
+        }
+        self.pieces = {
+            name: self.g.image(ASSETS / "pieces" / "sahne" / (name + ".png"))
+            for name in ("wk", "wq", "wr", "wb", "wn", "wp", "bk", "bq", "br", "bb", "bn", "bp")
+        }
+        self.settings = chess_settings.load_settings()
+        self.messages = queue.Queue()
+        self.stage = "login"
+        self.page = "home"
+        self.selection = 0
+        self.page_selection = 0
+        self.modal = None
+        self.modal_selection = 0
+        self.auth_busy = False
+        self.auth_error = ""
+        self.server_online = False
+        self.server_version = ""
+        self.auth_token = ""
+        self.auth_user = None
+        self.toast = ""
+        self.toast_until = 0.0
+        self.axis_state = [0, 0]
+        self.start_select = StartSelectChord(start_button=6, select_button=4)
+        self.start_single_pending = False
+        self.start_chord_fired = False
+        self.last_button_event = None
+        self.last_axis_event = None
+        self.last_text_event = None
+        self.exit_requested = False
+        self.setting_items = ["board_theme", "show_coordinates", "logout"]
+        self.setting_index = 0
+        self.online = None
+        self.match_state = "idle"
+        self.match_error = ""
+        self.match_position = 0
+        self.match_mode = "ranked"
+        self.match_joined_at = 0
+        self.ranked_wait_choice = 0
+        self.ranked_wait_acknowledged = False
+        self.switch_to_casual_pending = False
+        self.rating_last_change = None
+        self.queue_poll_active = False
+        self.game_info = {}
+        self.game_state = {}
+        self.game_error = ""
+        self.game_connection_lost = False
+        self.game_snapshot_mono = time.monotonic()
+        self.game_selected = None
+        self.game_targets = set()
+        self.game_cursor_col = 4
+        self.game_cursor_row = 6
+        self.game_menu = False
+        self.game_menu_selection = 0
+        self.game_last_ping = 0.0
+        self.game_result_toast = False
+        self.session = darkz_auth.load_session()
+        self.g.s.SDL_StartTextInput()
+        self._start_health_check()
+        if self.session:
+            self.stage = "boot"
+            self.auth_token = self.session["token"]
+            self._start_restore()
+        else:
+            self.stage = "login"
+
+    def _start_health_check(self):
+        def work():
+            try:
+                result = darkz_auth.health()
+                self.messages.put(("health", result, ""))
+            except Exception as exc:
+                self.messages.put(("health", None, str(exc)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _start_restore(self):
+        token = self.auth_token
+        def work():
+            try:
+                user = darkz_auth.current_user(token)
+                self.messages.put(("restore", user, ""))
+            except Exception as exc:
+                self.messages.put(("restore", None, str(exc)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _start_auth(self, mode: str):
+        if self.auth_busy:
+            return
+        self.auth_busy = True
+        self.auth_error = ""
+        username = self.login_ui.username.strip()
+        password = self.login_ui.password
+        def work():
+            try:
+                result = darkz_auth.authenticate(mode, username, password)
+                self.messages.put(("auth", result, ""))
+            except Exception as exc:
+                self.messages.put(("auth", None, str(exc)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _start_logout(self):
+        token = self.auth_token
+        if self.online:
+            self.online.close()
+            self.online = None
+        self.queue_poll_active = False
+        self.modal = None
+        self.auth_token = ""
+        self.auth_user = None
+        self.stage = "login"
+        self.page = "home"
+        self.login_ui.username = ""
+        self.login_ui.password = ""
+        self.login_ui.carets = {"username": 0, "password": 0}
+        self.login_ui.focus = "username"
+        self.login_ui.target = "username"
+        self.g.s.SDL_StartTextInput()
+        def work():
+            try:
+                darkz_auth.logout(token)
+            except Exception as exc:
+                log("logout: " + str(exc))
+                darkz_auth.clear_session()
+        threading.Thread(target=work, daemon=True).start()
+        self._toast("Sessão encerrada.")
+
+    def _toast(self, value: str):
+        self.toast = str(value)
+        self.toast_until = time.monotonic() + 3.5
+
+    def _poll_messages(self):
+        while True:
+            try:
+                kind, result, error = self.messages.get_nowait()
+            except queue.Empty:
+                break
+            if kind == "health":
+                self.server_online = bool(result and result.get("ok"))
+                self.server_version = str((result or {}).get("version") or "")
+                if error:
+                    log("health: " + error)
+            elif kind == "restore":
+                if result:
+                    self.auth_user = result
+                    self.online = OnlineClient(self.auth_token)
+                    self.stage = "app"
+                    self.page = "home"
+                    self.g.s.SDL_StopTextInput()
+                    self._toast("Bem-vindo de volta, " + str(result.get("username", "")) + "!")
+                else:
+                    log("session restore: " + str(error))
+                    if "401" in str(error) or "no longer valid" in str(error).lower():
+                        darkz_auth.clear_session()
+                        self.auth_token = ""
+                        self.session = None
+                    self.stage = "login"
+                    self.g.s.SDL_StartTextInput()
+                    self.auth_error = str(error)
+            elif kind == "auth":
+                self.auth_busy = False
+                if result:
+                    self.auth_token = result["token"]
+                    self.auth_user = result["user"]
+                    self.online = OnlineClient(self.auth_token)
+                    self.stage = "app"
+                    self.page = "home"
+                    self.modal = None
+                    self.g.s.SDL_StopTextInput()
+                    self.login_ui.password = ""
+                    self._toast("DARK LOGIN conectado com sucesso.")
+                else:
+                    self.auth_error = str(error)
+                    log("authentication failed: " + str(error))
+            elif kind == "match_join":
+                if error:
+                    self.match_state = "idle"
+                    self.match_error = str(error)
+                    self._toast(self.match_error[:70])
+                elif result and result.get("status") == "matched":
+                    self._begin_game(result)
+                elif result and result.get("status") == "waiting":
+                    self.match_state = "queued"
+                    self.match_mode = str(result.get("mode") or self.match_mode)
+                    self.match_position = int(result.get("position") or 1)
+                    self.match_joined_at = int(result.get("joined_at") or (time.time() * 1000))
+                    self.ranked_wait_acknowledged = False
+                    self.ranked_wait_choice = 0
+                    self._toast("Na fila de matchmaking.")
+                    self._start_match_poll()
+                else:
+                    self.match_state = "idle"
+                    self._toast("Não foi possível entrar na fila.")
+            elif kind == "match_status":
+                if error:
+                    self.match_state = "error"
+                    self.match_error = str(error)
+                    self._toast("Falha na fila: " + self.match_error[:55])
+                    self.queue_poll_active = False
+                elif result and result.get("status") == "matched":
+                    self.queue_poll_active = False
+                    self._begin_game(result)
+                elif result and result.get("status") == "waiting":
+                    self.match_state = "queued"
+                    self.match_mode = str(result.get("mode") or self.match_mode)
+                    self.match_position = int(result.get("position") or 1)
+                    if not self.match_joined_at:
+                        self.match_joined_at = int(result.get("joined_at") or (time.time() * 1000))
+                elif result and result.get("status") == "idle" and self.match_state in ("queued", "joining"):
+                    self.match_state = "idle"
+                    self.queue_poll_active = False
+                    self._toast("Busca de partida encerrada.")
+            elif kind == "match_cancel":
+                if error:
+                    self.switch_to_casual_pending = False
+                    self._toast("Não foi possível cancelar: " + str(error)[:55])
+                elif result and result.get("status") == "matched":
+                    self.switch_to_casual_pending = False
+                    self._begin_game(result)
+                else:
+                    self.match_state = "idle"
+                    self.queue_poll_active = False
+                    self.match_joined_at = 0
+                    if self.switch_to_casual_pending:
+                        self.switch_to_casual_pending = False
+                        self._start_matchmaking("casual")
+                    else:
+                        self._toast("Busca cancelada.")
+            elif kind == "ws_status":
+                status = str(result or "")
+                if status == "connected":
+                    self.game_connection_lost = False
+                    self.game_error = ""
+                    self._toast("Conexão da partida estabelecida.")
+                elif status == "reconnecting":
+                    log("game websocket reconnecting: " + str(error))
+                elif status == "error":
+                    self.game_connection_lost = True
+                    self.game_error = str(error or "Conexão interrompida.")
+                    self._toast(self.game_error[:70])
+            elif kind == "ws_message" and isinstance(result, dict):
+                msg_type = result.get("type")
+                if msg_type == "state":
+                    old_ply = int(self.game_state.get("ply") or 0) if self.game_state else -1
+                    new_ply = int(result.get("ply") or 0)
+                    if old_ply != -1 and new_ply != old_ply:
+                        self.game_selected = None
+                        self.game_targets.clear()
+                    self.game_state = result
+                    self.game_snapshot_mono = time.monotonic()
+                    self.game_error = ""
+                    rating_result = result.get("rating_result") or {}
+                    if result.get("settlement_state") == "settled" and rating_result.get("rated"):
+                        side = "white" if self.game_info.get("color") == "w" else "black"
+                        summary = rating_result.get(side) or {}
+                        if summary:
+                            if self.auth_user is None:
+                                self.auth_user = {}
+                            self.auth_user.update({
+                                "rapid_rating": int(summary.get("rating") or 1200),
+                                "rapid_rated_games": int(summary.get("rated_games") or 0),
+                                "rapid_wins": int(summary.get("wins") or 0),
+                                "rapid_draws": int(summary.get("draws") or 0),
+                                "rapid_losses": int(summary.get("losses") or 0),
+                                "rapid_peak_rating": int(summary.get("peak_rating") or summary.get("rating") or 1200),
+                            })
+                        event = next((item for item in rating_result.get("rating_events", [])
+                                      if item.get("player_id") == (self.auth_user or {}).get("id")), None)
+                        if event:
+                            self.rating_last_change = dict(event)
+                    if result.get("status") in ("finished", "aborted") and not self.game_result_toast:
+                        self.game_result_toast = True
+                        reason = str(result.get("result_reason") or "")
+                        self._toast("Partida encerrada: " + reason.replace("_", " ").upper())
+                elif msg_type == "legal":
+                    self.game_selected = str(result.get("square") or "")
+                    self.game_targets = set(str(m.get("to")) for m in result.get("moves", []) if m.get("to"))
+                    if not self.game_targets:
+                        self._toast("Essa peça não tem lances legais.")
+                elif msg_type == "error":
+                    self.game_error = str(result.get("message") or "Erro de partida.")
+                    self._toast(self.game_error[:72])
+                elif msg_type == "connected":
+                    self._toast("Conectado à sala de partida.")
+            elif kind == "match_error":
+                self.match_state = "error"
+                self.match_error = str(error or result or "Erro de matchmaking.")
+                self._toast(self.match_error[:70])
+
+    def _language(self):
+        return "en" if self.settings.get("language") == "en" else "pt-BR"
+
+    def _label(self, page: str) -> str:
+        labels = LABELS[self._language()]
+        try:
+            return labels[PAGES.index(page)]
+        except ValueError:
+            return page.upper()
+
+    def _fill(self, x, y, w, h, color):
+        self.g.fill(x, y, w, h, color)
+
+    def _panel(self, x, y, w, h, color=None):
+        self._fill(x, y, w, h, color or C["panel"])
+        self.g.border(x, y, w, h, C["edge"], 1)
+
+    def _button(self, x, y, w, h, label, active=False, detail=""):
+        color = C["green2"] if active else C["panel2"]
+        self._fill(x, y, w, h, color)
+        self.g.border(x, y, w, h, C["cream"] if active else C["edge"], 2 if active else 1)
+        self.g.text(label, x + 12, y + (7 if detail else max(5, (h - 13) // 2)), 11, C["cream"], "bold")
+        if detail:
+            self.g.text(detail, x + 12, y + 23, 7, C["muted"], "manrope")
+
+    def _draw_topbar(self):
+        g = self.g
+        self._fill(0, 0, W, 54, C["top"])
+        self._fill(0, 52, W, 2, C["green2"])
+        if self.logo:
+            g.copy(self.logo, None, Rect(12, 8, 38, 38))
+        g.text("DARKZ", 57, 8, 21, C["cream"], "barlow")
+        g.text("CHESS", 58, 30, 9, C["green"], "bold")
+        nav = (("INÍCIO", "home"), ("JOGAR", "play"), ("AMIGOS", "friends"))
+        for i, (label, page) in enumerate(nav):
+            x = 180 + i * 102
+            active = self.page == page
+            g.text(label, x, 20, 9, C["cream"] if active else C["muted"], "bold", True)
+            if active:
+                self._fill(x - 22, 43, 48, 3, C["green"])
+        username = str((self.auth_user or {}).get("username") or "JOGADOR")
+        self._fill(515, 10, 113, 34, C["panel2"])
+        self.g.border(515, 10, 113, 34, C["edge"], 1)
+        g.text(username[:13], 570, 14, 8, C["cream"], "bold", True)
+        g.text("ONLINE" if self.server_online else "OFFLINE", 570, 27, 7,
+               C["green"] if self.server_online else C["danger"], "bold", True)
+    def _draw_sidebar(self):
+        self._panel(10, 65, 126, 397, C["panel"])
+        g = self.g
+        g.text("NAVEGAR", 22, 78, 8, C["muted"], "bold")
+        labels = LABELS[self._language()]
+        for i, (page, label) in enumerate(zip(PAGES, labels)):
+            y = 105 + i * 51
+            active = self.page == page
+            selected = self.selection == i
+            if active:
+                self._fill(17, y, 112, 38, C["green_dark"])
+                self._fill(17, y, 3, 38, C["green"])
+            elif selected:
+                self._fill(17, y, 112, 38, C["panel2"])
+            g.text(label, 29, y + 12, 9,
+                   C["cream"] if active or selected else C["muted"], "bold")
+        self._fill(20, 417, 106, 1, C["edge"])
+        g.text("BUILD 003 · DEV", 23, 427, 7, C["green"], "bold")
+        g.text("ARKOS / R36S", 23, 441, 7, C["muted"], "manrope")
+    def _draw_board(self, x=147, y=94, size=280, show_pieces=True):
+        g = self.g
+        theme = self.settings.get("board_theme", "wood")
+        board = self.boards.get(theme) or self.boards.get("wood")
+        if board:
+            g.copy(board, None, Rect(x, y, size, int(size * 552 / 512)))
+        else:
+            g.fill(x, y, size, size, C["green_dark"])
+        if show_pieces:
+            sq = size / 8.0
+            for rank, row in enumerate(FEN_ROWS):
+                for file, piece in enumerate(row):
+                    if piece == ".":
+                        continue
+                    name = ("w" if piece.isupper() else "b") + piece.lower()
+                    texture = self.pieces.get(name)
+                    if texture:
+                        inset = int(sq * (0.07 if piece.lower() == "p" else 0.10))
+                        target = Rect(
+                            int(x + file * sq + inset),
+                            int(y + rank * sq + inset),
+                            int(sq - inset * 2),
+                            int(sq - inset * 2),
+                        )
+                        g.copy(texture, None, target)
+        if self.settings.get("show_coordinates", True):
+            g.text("8", x - 9, y + 3, 7, C["muted"], "bold")
+            g.text("1", x - 9, y + size - 10, 7, C["muted"], "bold")
+            g.text("A", x + 2, y + size + 4, 7, C["muted"], "bold")
+            g.text("H", x + size - 9, y + size + 4, 7, C["muted"], "bold")
+
+    def _content_bounds(self):
+        return 146, 65, 484, 397
+
+    def _draw_home(self):
+        g = self.g
+        username = str((self.auth_user or {}).get("username") or "Jogador")
+        g.text("OLÁ, " + username.upper()[:22], 151, 68, 18, C["cream"], "barlow")
+        g.text("Seu espaço de xadrez. Jogue, acompanhe seu progresso e encontre amigos.", 153, 91, 7, C["muted"])
+
+        cards = ((151, 112, 148, "RAPID ELO", "—", "CLASSIFICAÇÃO EM BREVE"),
+                 (307, 112, 148, "AMIGOS", "—", "SISTEMA SOCIAL"),
+                 (463, 112, 165, "SERVIDOR", "ONLINE" if self.server_online else "OFFLINE",
+                  "DARK LOGIN / CLOUD"))
+        for x, y, width, title, value, detail in cards:
+            self._panel(x, y, width, 82, C["panel"])
+            g.text(title, x + 12, y + 10, 7, C["muted"], "bold")
+            value_color = C["green"] if value == "ONLINE" else (C["danger"] if value == "OFFLINE" else C["cream"])
+            g.text(value, x + 12, y + 27, 18, value_color, "barlow")
+            g.text(detail, x + 12, y + 61, 6, C["muted"], "manrope")
+
+        self._draw_board(151, 211, 207)
+        self._panel(374, 211, 254, 181, C["panel"])
+        g.text("ENCONTRE SUA PRÓXIMA PARTIDA", 390, 229, 10, C["cream"], "barlow")
+        g.text("Jogue online contra outra pessoa.", 390, 250, 7, C["muted"])
+        self._fill(390, 271, 222, 1, C["edge"])
+        g.text("CASUAL", 390, 286, 8, C["green"], "bold")
+        g.text("RÁPIDO · 10 + 0", 390, 302, 8, C["cream"], "bold")
+        self._button(390, 324, 222, 42, "JOGAR AGORA", self.page_selection == 0)
+        g.text("ELO e partidas ranqueadas: próxima etapa.", 390, 376, 6, C["muted"], "manrope")
+    def _draw_play(self):
+        g = self.g
+        g.text("JOGAR XADREZ", 151, 70, 18, C["cream"], "barlow")
+        g.text("Escolha entre partidas ranqueadas e casuais.", 153, 94, 7, C["muted"])
+        self._draw_board(151, 119, 224)
+        self._panel(390, 119, 238, 270)
+        active_queue = self.match_state in ("joining", "queued", "cancelling")
+
+        if active_queue:
+            title = "FILA RANQUEADA" if self.match_mode == "ranked" else "FILA CASUAL"
+            g.text(title, 406, 138, 12, C["cream"], "barlow")
+            g.text("RÁPIDO  ·  10 + 0", 406, 161, 8, C["green"], "bold")
+            if self.match_state == "joining":
+                headline = "CONECTANDO À FILA..."
+                detail = "Preparando matchmaking"
+            elif self.match_state == "cancelling":
+                headline = "CANCELANDO..."
+                detail = "Encerrando a busca"
+            else:
+                headline = "BUSCANDO JOGADOR..."
+                detail = "Posição na fila: " + str(self.match_position)
+            g.text(headline, 406, 207, 8, C["green"], "bold")
+            g.text(detail, 406, 226, 7, C["muted"])
+            if self.match_joined_at:
+                elapsed = max(0, int(time.time() * 1000 - self.match_joined_at) // 1000)
+                g.text("TEMPO NA FILA  %02d:%02d" % (elapsed // 60, elapsed % 60),
+                       406, 247, 7, C["cream"], "bold")
+            if self._ranked_wait_prompt_visible():
+                g.text("A BUSCA ESTÁ DEMORANDO.", 406, 272, 7, C["orange"], "bold")
+                g.text("O que deseja fazer?", 406, 287, 7, C["muted"])
+                self._button(406, 307, 206, 31, "CONTINUAR RANQUEADO",
+                             self.ranked_wait_choice == 0)
+                self._button(406, 344, 206, 31, "TROCAR PARA CASUAL",
+                             self.ranked_wait_choice == 1)
+                g.text("← / → ESCOLHER   B CONFIRMAR", 406, 378, 6, C["muted"])
+            else:
+                self._button(406, 300, 206, 40, "CANCELAR BUSCA", True)
+                g.text("B: CANCELAR", 406, 354, 7, C["muted"], "bold")
+            if self.match_error:
+                g.wrap(self.match_error[:86], 406, 401, 206, 7, C["danger"], "manrope", 2, 2)
+            return
+
+        rating = int((self.auth_user or {}).get("rapid_rating") or 1200)
+        games = int((self.auth_user or {}).get("rapid_rated_games") or 0)
+        provisional = games < 30
+        g.text("ESCOLHA O MODO", 406, 138, 11, C["cream"], "barlow")
+        g.text("RANQUEADO", 406, 164, 8, C["green"] if self.page_selection == 0 else C["muted"], "bold")
+        g.text("10 + 0   ·   ALTERA ELO", 406, 180, 7, C["cream"], "bold")
+        self._button(406, 195, 206, 35, "BUSCAR RANQUEADA", self.page_selection == 0,
+                     "ELO %d · %s" % (rating, "PROVISÓRIO" if provisional else "ESTABELECIDO"))
+        g.text("CASUAL", 406, 245, 8, C["orange"] if self.page_selection == 1 else C["muted"], "bold")
+        g.text("10 + 0   ·   SEM ALTERAR ELO", 406, 261, 7, C["cream"], "bold")
+        self._button(406, 276, 206, 35, "BUSCAR CASUAL", self.page_selection == 1,
+                     "Partida não ranqueada")
+        g.text("← / → ALTERNAR   B CONFIRMAR", 406, 332, 6, C["muted"])
+        g.text("Partidas reais contra jogadores DARK LOGIN.", 406, 357, 6, C["muted"], "manrope")
+        if self.match_error:
+            g.wrap(self.match_error[:86], 406, 401, 206, 7, C["danger"], "manrope", 2, 2)
+    def _draw_friends(self):
+        g = self.g
+        g.text("AMIGOS", 151, 70, 18, C["cream"], "barlow")
+        g.text("Encontre jogadores, acompanhe a presença e desafie seus amigos.", 153, 94, 7, C["muted"])
+        self._panel(151, 119, 213, 270, C["panel"])
+        g.text("SUA REDE", 168, 138, 10, C["cream"], "barlow")
+        self._fill(168, 160, 179, 1, C["edge"])
+        g.text("ONLINE", 168, 178, 8, C["green"], "bold")
+        g.text("— jogadores", 168, 196, 8, C["muted"])
+        g.text("EM PARTIDA", 168, 229, 8, C["orange"], "bold")
+        g.text("— jogadores", 168, 247, 8, C["muted"])
+        g.text("OFFLINE", 168, 280, 8, C["muted"], "bold")
+        g.text("— jogadores", 168, 298, 8, C["muted"])
+        g.text("Dados reais serão conectados", 168, 350, 6, C["muted"], "manrope")
+        g.text("na etapa de backend social.", 168, 362, 6, C["muted"], "manrope")
+
+        self._panel(376, 119, 252, 270, C["panel"])
+        g.text("CONECTE-SE COM JOGADORES", 392, 138, 9, C["cream"], "barlow")
+        if self.logo:
+            g.copy(self.logo, None, Rect(470, 174, 64, 64))
+        g.text("AMIZADES DARKZ", 502, 254, 11, C["cream"], "barlow", True)
+        g.text("Solicitações e desafios diretos", 502, 276, 7, C["muted"], "manrope", True)
+        g.text("serão ativados nas próximas fases", 502, 289, 7, C["muted"], "manrope", True)
+        g.text("da BUILD003.", 502, 302, 7, C["muted"], "manrope", True)
+        self._fill(392, 330, 220, 1, C["edge"])
+        g.text("Nenhuma amizade ou presença fictícia.", 392, 350, 7, C["muted"])
+
+    def _draw_feature_page(self, title, subtitle, feature, build_tag):
+        g = self.g
+        g.text(title, 151, 75, 19, C["cream"], "barlow")
+        g.text(subtitle, 153, 101, 8, C["muted"])
+        self._panel(151, 128, 477, 244)
+        if self.logo:
+            g.copy(self.logo, None, Rect(174, 154, 66, 66))
+        g.text(feature, 253, 160, 15, C["cream"], "barlow")
+        g.text("Este módulo faz parte do roadmap do DARKZ CHESS.", 253, 187, 8, C["muted"])
+        g.text("A interface já está reservada; a funcionalidade será ligada", 174, 249, 8, C["muted"])
+        g.text("quando o motor de partidas, regras e conteúdo estiver pronto.", 174, 264, 8, C["muted"])
+        self._fill(174, 305, 430, 1, C["edge"])
+        g.text(build_tag, 174, 324, 10, C["green"], "bold")
+
+    def _draw_profile(self):
+        g = self.g
+        user = self.auth_user or {}
+        username = str(user.get("username") or "JOGADOR").upper()[:22]
+        g.text("SEU PERFIL", 151, 70, 18, C["cream"], "barlow")
+        g.text("Sua identidade e seu progresso no DARKZ CHESS.", 153, 94, 7, C["muted"])
+        self._panel(151, 119, 477, 270, C["panel"])
+        if self.logo:
+            g.copy(self.logo, None, Rect(173, 143, 70, 70))
+        g.text(username, 263, 148, 16, C["cream"], "barlow")
+        g.text("DARK ID  " + str(user.get("id") or "—")[:18], 265, 174, 7, C["muted"])
+        g.text("MEMBRO DESDE  " + str(user.get("created_at") or "—")[:10], 265, 189, 7, C["muted"])
+        self._fill(173, 230, 432, 1, C["edge"])
+
+        self._panel(173, 247, 132, 91, C["panel2"])
+        g.text("RAPID ELO", 185, 260, 7, C["muted"], "bold")
+        g.text("—", 185, 276, 22, C["cream"], "barlow")
+        g.text("EM BREVE", 185, 318, 6, C["muted"], "manrope")
+
+        self._panel(316, 247, 132, 91, C["panel2"])
+        g.text("DARK POINTS", 328, 260, 7, C["muted"], "bold")
+        g.text(str(int(user.get("dark_points") or 0)), 328, 276, 22, C["green"], "barlow")
+        g.text("PONTOS DA CONTA", 328, 318, 6, C["muted"], "manrope")
+
+        self._panel(459, 247, 146, 91, C["panel2"])
+        g.text("PARTIDAS", 471, 260, 7, C["muted"], "bold")
+        g.text("— / — / —", 471, 283, 13, C["cream"], "barlow")
+        g.text("VITÓRIAS / EMPATES / DERROTAS", 471, 318, 5, C["muted"], "manrope")
+
+        g.text("Estatísticas competitivas serão exibidas após a ativação do Elo.", 174, 365, 7, C["muted"])
+    def _setting_label(self, key):
+        if key == "board_theme":
+            return "TEMA DO TABULEIRO"
+        if key == "sound":
+            return "EFEITOS SONOROS"
+        if key == "show_coordinates":
+            return "COORDENADAS"
+        if key == "language":
+            return "IDIOMA"
+        return "SAIR DA CONTA"
+
+    def _setting_value(self, key):
+        if key == "board_theme":
+            return str(self.settings.get(key, "wood")).upper()
+        if key == "language":
+            return "PORTUGUÊS" if self.settings.get(key) == "pt-BR" else "ENGLISH"
+        if key == "logout":
+            return "DARK LOGIN"
+        return "ATIVADO" if self.settings.get(key) else "DESATIVADO"
+
+    def _draw_settings(self):
+        g = self.g
+        g.text("CONFIGURAÇÕES", 151, 75, 19, C["cream"], "barlow")
+        g.text("Personalize sua experiência no R36S.", 153, 101, 8, C["muted"])
+        self._panel(151, 126, 477, 270)
+        for i, key in enumerate(self.setting_items):
+            y = 143 + i * 37
+            active = i == self.setting_index
+            self._button(166, y, 447, 31, self._setting_label(key) + "     /     " + self._setting_value(key), active)
+        g.text("B: ALTERAR    A: VOLTAR    L1/R1: NAVEGAR", 167, 374, 7, C["muted"], "bold")
+
+    def _draw_content(self):
+        if self.page == "home":
+            self._draw_home()
+        elif self.page == "play":
+            self._draw_play()
+        elif self.page == "friends":
+            self._draw_friends()
+        elif self.page == "profile":
+            self._draw_profile()
+        elif self.page == "settings":
+            self._draw_settings()
+        elif self.page == "puzzles":
+            self._draw_feature_page("PUZZLES", "Treine tática e visão de jogo.", "TREINAMENTO TÁTICO", "PLANEJADO PARA FUTURA BUILD")
+        elif self.page == "learn":
+            self._draw_feature_page("APRENDER", "Aulas, aberturas e finais.", "ACADEMIA DARKZ", "PLANEJADO PARA FUTURA BUILD")
+        elif self.page == "analysis":
+            self._draw_feature_page("ANÁLISE", "Estude suas partidas com engine.", "STOCKFISH ANALYSIS", "PLANEJADO PARA FUTURA BUILD")
+    def _draw_statusbar(self):
+        g = self.g
+        self._fill(146, 430, 484, 32, C["top"])
+        g.text("B: ABRIR   A: VOLTAR   L1/R1: NAVEGAR   Y: MENU", 156, 441, 7, C["muted"], "bold")
+        if self.toast and time.monotonic() < self.toast_until:
+            self._fill(149, 404, 476, 22, C["green_dark"])
+            g.border(149, 404, 476, 22, C["green"], 1)
+            g.text(self.toast[:78], 160, 410, 8, C["cream"], "bold")
+    def _draw_system_modal(self):
+        g = self.g
+        self._fill(0, 0, W, H, (0, 0, 0, 185))
+        self._panel(74, 96, 492, 292, C["panel"])
+        g.text("MENU DARKZ", 99, 117, 20, C["cream"], "barlow")
+        opts = ["CONFIGURAÇÕES", "MEU PERFIL", "SAIR DA CONTA", "FECHAR MENU"]
+        for i, label in enumerate(opts):
+            self._button(98, 161 + i * 43, 444, 34, label, i == self.modal_selection)
+        g.text("B: CONFIRMAR     A: VOLTAR", 99, 355, 8, C["muted"], "bold")
+
+    def _draw_boot(self):
+        self._fill(0, 0, W, H, C["bg"])
+        if self.logo:
+            self.g.copy(self.logo, None, Rect(270, 115, 100, 100))
+        self.g.text("DARKZ CHESS", 320, 235, 25, C["cream"], "barlow", True)
+        self.g.text("VALIDANDO DARK LOGIN...", 320, 277, 9, C["green"], "bold", True)
+        self.g.text("CONECTANDO AO SERVIDOR ONLINE", 320, 299, 8, C["muted"], "manrope", True)
+
+    def draw(self):
+        if self.stage == "boot":
+            self._draw_boot()
+            return
+        if self.stage == "login":
+            self._fill(0, 0, W, H, C["bg"])
+            self.login_ui.draw(self.g, Rect, self.logo, self.auth_busy, self.auth_error)
+            status = "SERVIDOR DARKZ ONLINE" if self.server_online else "SERVIDOR DARKZ OFFLINE"
+            self.g.text(status, 486, 451, 7, C["green"] if self.server_online else C["danger"], "bold", True)
+            return
+        if self.stage == "game":
+            self._draw_game()
+            return
+        self._fill(0, 0, W, H, C["bg"])
+        self._draw_topbar()
+        self._draw_sidebar()
+        self._draw_content()
+        self._draw_statusbar()
+        if self.modal == "system":
+            self._draw_system_modal()
+
+    def _show_system_menu(self):
+        self.modal = "system"
+        self.modal_selection = 0
+
+    def _back(self):
+        if self.stage == "game":
+            if self.game_menu:
+                self.game_menu = False
+                return True
+            if self.game_selected:
+                self.game_selected = None
+                self.game_targets.clear()
+                return True
+            if self.game_state.get("status") in ("finished", "aborted"):
+                if self.online:
+                    self.online.stop_game()
+                self.stage = "app"
+                self.page = "play"
+                self.match_state = "idle"
+                return True
+            self.game_menu = True
+            self.game_menu_selection = 2
+            return True
+        if self.modal == "system":
+            self.modal = None
+            return True
+        if self.page != "home":
+            self.page = "home"
+            self.selection = 0
+            self.page_selection = 0
+            return True
+        self._show_system_menu()
+        return True
+
+    def _change_page(self, direction):
+        self.selection = (self.selection + direction) % len(PAGES)
+        self.page = PAGES[self.selection]
+        self.page_selection = 0
+        if self.page == "settings":
+            self.setting_index = 0
+
+    def _activate_page(self):
+        self.page = PAGES[self.selection]
+        self.page_selection = 0
+        if self.page == "settings":
+            self.setting_index = 0
+
+    def _change_setting(self, direction):
+        key = self.setting_items[self.setting_index]
+        if key == "logout":
+            self._start_logout()
+            return
+        if key == "board_theme":
+            themes = list(chess_settings.BOARD_THEMES)
+            idx = themes.index(self.settings.get("board_theme", "wood"))
+            self.settings["board_theme"] = themes[(idx + direction) % len(themes)]
+        elif key == "language":
+            self.settings["language"] = "en" if self.settings.get("language") == "pt-BR" else "pt-BR"
+        else:
+            self.settings[key] = not bool(self.settings.get(key))
+        chess_settings.save_settings(self.settings)
+
+    def _activate(self):
+        if self.stage == "game":
+            if self.game_menu:
+                if self.game_menu_selection == 0:
+                    if self.online:
+                        self.online.send_game({"type": "draw_offer"})
+                    self._toast("Oferta de empate enviada.")
+                elif self.game_menu_selection == 1:
+                    if self.online:
+                        self.online.send_game({"type": "draw_accept"})
+                    self._toast("Resposta ao empate enviada.")
+                elif self.game_menu_selection == 2:
+                    if self.online:
+                        self.online.send_game({"type": "draw_decline"})
+                    self._toast("Oferta de empate recusada.")
+                elif self.game_menu_selection == 3:
+                    if self.online:
+                        self.online.send_game({"type": "resign"})
+                    self._toast("Desistência enviada.")
+                self.game_menu = False
+            else:
+                self._game_confirm()
+            return
+        if self.modal == "system":
+            if self.modal_selection == 0:
+                self.modal = None
+                self.selection = PAGES.index("settings")
+                self.page = "settings"
+                self.setting_index = 0
+            elif self.modal_selection == 1:
+                self.modal = None
+                self.selection = PAGES.index("profile")
+                self.page = "profile"
+            elif self.modal_selection == 2:
+                self._start_logout()
+            else:
+                self.modal = None
+            return
+        if self.page == "settings":
+            self._change_setting(1)
+        elif self.page == "home":
+            self.page = "play"
+            self.selection = PAGES.index("play")
+            self.page_selection = 0
+        elif self.page == "play":
+            if self._ranked_wait_prompt_visible():
+                if self.ranked_wait_choice == 0:
+                    self.ranked_wait_acknowledged = True
+                    self._toast("Continuando na fila ranqueada.")
+                else:
+                    self.switch_to_casual_pending = True
+                    self._cancel_matchmaking()
+                    self._toast("Trocando para fila casual...")
+            elif self.match_state in ("joining", "queued", "cancelling"):
+                self._cancel_matchmaking()
+            else:
+                self._start_matchmaking(self._selected_match_mode())
+        elif self.page == "friends":
+            self._toast("Recursos sociais serão conectados nesta BUILD003.")
+        elif self.page == "profile":
+            self._show_system_menu()
+    def _start_select_event(self, event):
+        event_type = int(event.type)
+        if event_type not in (0x603, 0x604, 0x651, 0x652):
+            return None
+        button = int(event.button.button)
+        if button not in (4, 6):
+            return None
+        is_down = event_type in (0x603, 0x651)
+        if is_down:
+            if self.start_select.button_down(button):
+                self.start_chord_fired = True
+                self.start_single_pending = False
+                log("START+SELECT exit chord")
+                return False
+            if button == 6:
+                if self.stage == "login":
+                    self.start_single_pending = True
+                else:
+                    self._show_system_menu()
+            return True
+        was_chord = self.start_chord_fired
+        pending = button == 6 and self.start_single_pending
+        self.start_select.button_up(button)
+        if pending:
+            self.start_single_pending = False
+            if not was_chord and self.stage == "login":
+                action = self.login_ui.activate()
+                if action == "submit":
+                    self._start_auth(self.login_ui.auth_mode)
+        if not self.start_select.held:
+            self.start_chord_fired = False
+        return True
+
+    def _dedupe_event(self, event):
+        now = time.monotonic()
+        et = int(event.type)
+        if et in (0x603, 0x604, 0x651, 0x652):
+            family = 1 if et in (0x603, 0x604) else 2
+            identity = (int(event.button.which), int(event.button.button), int(event.button.state))
+            previous = self.last_button_event
+            if previous and previous[0] == identity and previous[1] != family and now - previous[2] < 0.085:
+                self.last_button_event = (identity, family, now)
+                return True
+            self.last_button_event = (identity, family, now)
+        elif et in (0x600, 0x650):
+            family = 1 if et == 0x600 else 2
+            raw = int(event.axis.value)
+            direction = -1 if raw < -10000 else (1 if raw > 10000 else 0)
+            identity = (int(event.axis.which), int(event.axis.axis), direction)
+            previous = self.last_axis_event
+            if previous and previous[0] == identity and previous[1] != family and now - previous[2] < 0.065:
+                self.last_axis_event = (identity, family, now)
+                return True
+            self.last_axis_event = (identity, family, now)
+        elif et == 0x303:
+            value = bytes(event.text.text).split(b"\0", 1)[0]
+            stamp = int(getattr(event.text, "timestamp", 0))
+            marker = (stamp, value)
+            if stamp and value and self.last_text_event == marker:
+                return True
+            self.last_text_event = marker
+        return False
+
+    def handle(self, event):
+        et = int(event.type)
+        if et == 0x100:
+            return False
+        if self._dedupe_event(event):
+            return True
+        chord = self._start_select_event(event)
+        if chord is not None:
+            return chord
+        if self.stage == "boot":
+            if et in (0x603, 0x651) and int(event.button.button) == 1:
+                self._start_restore()
+            elif et == 0x300 and event.key.keysym.sym in (13, 10, 32):
+                self._start_restore()
+            return True
+        if self.stage == "login":
+            action = self.login_ui.handle_event(event)
+            if action == "submit":
+                self._start_auth(self.login_ui.auth_mode)
+            elif action == "mode_changed":
+                self.auth_error = ""
+            elif action == "network":
+                self._start_health_check()
+            return True
+        if self.stage == "game":
+            return self._handle_game_event(event)
+        if self.modal == "system":
+            if et in (0x600, 0x650):
+                axis = int(event.axis.axis)
+                value = int(event.axis.value)
+                if axis == 1:
+                    current = -1 if value < -16000 else (1 if value > 16000 else 0)
+                    previous = self.axis_state[1]
+                    self.axis_state[1] = current
+                    if current and current != previous:
+                        self.modal_selection = (self.modal_selection + current) % 4
+                return True
+            if et == 0x602:
+                hat = int(event.hat.value)
+                if hat & 0x01:
+                    self.modal_selection = (self.modal_selection - 1) % 4
+                elif hat & 0x04:
+                    self.modal_selection = (self.modal_selection + 1) % 4
+                return True
+            if et in (0x603, 0x651):
+                b = int(event.button.button)
+                if b == 1:
+                    self._activate()
+                elif b == 0:
+                    self.modal = None
+                elif b == 11:
+                    self.modal_selection = (self.modal_selection - 1) % 4
+                elif b == 12:
+                    self.modal_selection = (self.modal_selection + 1) % 4
+                return True
+            if et == 0x300:
+                key = event.key.keysym.sym
+                if key == 1073741906:
+                    self.modal_selection = (self.modal_selection - 1) % 4
+                elif key == 1073741905:
+                    self.modal_selection = (self.modal_selection + 1) % 4
+                elif key in (13, 10, 32):
+                    self._activate()
+                elif key == 27:
+                    self.modal = None
+            return True
+        if et in (0x600, 0x650):
+            axis = int(event.axis.axis)
+            if axis in (0, 1):
+                value = int(event.axis.value)
+                current = -1 if value < -16000 else (1 if value > 16000 else 0)
+                previous = self.axis_state[axis]
+                self.axis_state[axis] = current
+                if current and current != previous:
+                    if axis == 1:
+                        self._navigate_vertical(current)
+                    else:
+                        self._navigate_horizontal(current)
+            return True
+        if et == 0x602:
+            hat = int(event.hat.value)
+            if hat & 0x01:
+                self._navigate_vertical(-1)
+            elif hat & 0x04:
+                self._navigate_vertical(1)
+            elif hat & 0x08:
+                self._navigate_horizontal(-1)
+            elif hat & 0x02:
+                self._navigate_horizontal(1)
+            return True
+        if et == 0x300:
+            key = event.key.keysym.sym
+            if key == 1073741906:
+                self._navigate_vertical(-1)
+            elif key == 1073741905:
+                self._navigate_vertical(1)
+            elif key == 1073741904:
+                self._navigate_horizontal(-1)
+            elif key == 1073741903:
+                self._navigate_horizontal(1)
+            elif key in (13, 10, 32):
+                self._activate()
+            elif key == 27:
+                self._back()
+            elif key == 113:
+                return False
+            elif key == 120:
+                self.selection = PAGES.index("profile")
+                self.page = "profile"
+            elif key == 121:
+                self._show_system_menu()
+            return True
+        if et in (0x603, 0x651):
+            b = int(event.button.button)
+            if b == 1:
+                self._activate()
+            elif b == 0:
+                self._back()
+            elif b == 11:
+                self._navigate_vertical(-1)
+            elif b == 12:
+                self._navigate_vertical(1)
+            elif b == 13:
+                self._navigate_horizontal(-1)
+            elif b == 14:
+                self._navigate_horizontal(1)
+            elif b == 9:
+                self._change_page(-1)
+            elif b == 10:
+                self._change_page(1)
+            elif b == 2:
+                self.selection = PAGES.index("profile")
+                self.page = "profile"
+            elif b == 3:
+                self._show_system_menu()
+            return True
+        return True
+
+    def _navigate_vertical(self, direction):
+        if self.stage == "game":
+            self.game_cursor_row = max(0, min(7, self.game_cursor_row + int(direction)))
+        elif self.page == "settings":
+            self.setting_index = (self.setting_index + direction) % len(self.setting_items)
+        else:
+            self.selection = (self.selection + direction) % len(PAGES)
+
+    def _navigate_horizontal(self, direction):
+        direction = -1 if int(direction) < 0 else 1
+        if self.stage == "game":
+            self.game_cursor_col = max(0, min(7, self.game_cursor_col + direction))
+        elif self.page == "settings":
+            self._change_setting(direction)
+        elif self.page == "play":
+            if self._ranked_wait_prompt_visible():
+                self.ranked_wait_choice = (self.ranked_wait_choice + direction) % 2
+            elif self.match_state not in ("joining", "queued", "cancelling"):
+                self.page_selection = (self.page_selection + direction) % 2
+        elif self.page == "home":
+            self.page_selection = 0
+    def _selected_match_mode(self):
+        return "ranked" if int(getattr(self, "page_selection", 0)) == 0 else "casual"
+
+    def _ranked_wait_prompt_visible(self):
+        if getattr(self, "ranked_wait_acknowledged", False):
+            return False
+        if self.match_state != "queued" or self.match_mode != "ranked":
+            return False
+        joined_at = int(self.match_joined_at or 0)
+        return bool(joined_at and (time.time() * 1000 - joined_at) >= 180000)
+
+    def _start_matchmaking(self, mode=None):
+        if self.match_state in ("joining", "queued", "cancelling"):
+            self._cancel_matchmaking()
+            return
+        if not self.auth_token:
+            self._toast("Entre no DARK LOGIN primeiro.")
+            return
+        selected_mode = str(mode or self._selected_match_mode()).lower()
+        if selected_mode not in ("ranked", "casual"):
+            self._toast("Modo de partida inválido.")
+            return
+        if self.online is None:
+            self.online = OnlineClient(self.auth_token)
+        self.match_mode = selected_mode
+        self.match_state = "joining"
+        self.match_error = ""
+        self.match_position = 0
+        self.match_joined_at = 0
+        self.ranked_wait_acknowledged = False
+        self.ranked_wait_choice = 0
+        self.switch_to_casual_pending = False
+
+        def work():
+            try:
+                result = self.online.join_matchmaking(mode=selected_mode)
+                self.messages.put(("match_join", result, ""))
+            except Exception as exc:
+                self.messages.put(("match_join", None, str(exc)))
+        threading.Thread(target=work, daemon=True).start()
+    def _start_match_poll(self):
+        if self.queue_poll_active:
+            return
+        self.queue_poll_active = True
+        def work():
+            while self.queue_poll_active:
+                time.sleep(2.0)
+                if not self.queue_poll_active:
+                    break
+                try:
+                    result = self.online.matchmaking_status()
+                    self.messages.put(("match_status", result, ""))
+                    if result.get("status") != "waiting":
+                        break
+                except Exception as exc:
+                    self.messages.put(("match_status", None, str(exc)))
+                    break
+            self.queue_poll_active = False
+        threading.Thread(target=work, daemon=True).start()
+
+    def _cancel_matchmaking(self):
+        if self.match_state not in ("joining", "queued", "cancelling"):
+            return
+        self.queue_poll_active = False
+        self.match_state = "cancelling"
+        def work():
+            try:
+                result = self.online.cancel_matchmaking()
+                self.messages.put(("match_cancel", result, ""))
+            except Exception as exc:
+                self.messages.put(("match_cancel", None, str(exc)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _begin_game(self, match):
+        if not isinstance(match, dict) or not match.get("game_id"):
+            self.match_state = "error"
+            self._toast("Matchmaking retornou uma sala inválida.")
+            return
+        if self.stage == "game" and self.game_info.get("game_id") == match.get("game_id"):
+            return
+        self.queue_poll_active = False
+        self.game_info = dict(match)
+        self.game_state = {}
+        self.game_selected = None
+        self.game_targets.clear()
+        self.game_cursor_col = 4 if match.get("color") == "w" else 3
+        self.game_cursor_row = 6
+        self.game_menu = False
+        self.game_result_toast = False
+        self.game_connection_lost = False
+        self.game_error = ""
+        self.match_state = "connecting"
+        self.stage = "game"
+        self.page = "play"
+        self.game_snapshot_mono = time.monotonic()
+        if self.online is None:
+            self.online = OnlineClient(self.auth_token)
+        def emit(kind, payload, error):
+            self.messages.put((kind, payload, error))
+        self.online.connect_game(str(match["game_id"]), emit)
+        self._toast("Adversário encontrado. Conectando à partida...")
+
+    def _reconnect_game(self):
+        game_id = str(self.game_info.get("game_id") or "")
+        if not game_id or not self.online:
+            self._toast("Sala da partida indisponível.")
+            return
+        self.game_connection_lost = False
+        self.game_error = ""
+        def emit(kind, payload, error):
+            self.messages.put((kind, payload, error))
+        self.online.connect_game(game_id, emit)
+        self._toast("Reconectando à partida...")
+
+    def _tick_online(self):
+        if self.stage != "game" or not self.online:
+            return
+        now = time.monotonic()
+        if now - self.game_last_ping >= 3.0:
+            self.online.send_game({"type": "ping"})
+            self.game_last_ping = now
+
+    def _fen_board(self):
+        fen = str((self.game_state or {}).get("fen") or "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR")
+        field = fen.split(" ", 1)[0]
+        rows = []
+        for encoded in field.split("/")[:8]:
+            row = []
+            for char in encoded:
+                if char.isdigit():
+                    row.extend(["."] * int(char))
+                elif char in "pnbrqkPNBRQK":
+                    row.append(char)
+            rows.append((row + ["."] * 8)[:8])
+        while len(rows) < 8:
+            rows.append(["."] * 8)
+        return rows
+
+    def _game_screen_to_square(self, col=None, row=None):
+        col = self.game_cursor_col if col is None else int(col)
+        row = self.game_cursor_row if row is None else int(row)
+        black = self.game_info.get("color") == "b"
+        file_index = 7 - col if black else col
+        rank = row + 1 if black else 8 - row
+        return "abcdefgh"[max(0, min(7, file_index))] + str(max(1, min(8, rank)))
+
+    def _game_square_to_screen(self, square):
+        if not isinstance(square, str) or len(square) != 2:
+            return (0, 0)
+        file_index = ord(square[0]) - 97
+        rank = int(square[1])
+        if self.game_info.get("color") == "b":
+            return (7 - file_index, rank - 1)
+        return (file_index, 8 - rank)
+
+    def _game_confirm(self):
+        if self.game_connection_lost:
+            self._reconnect_game()
+            return
+        state = self.game_state or {}
+        if state.get("status") == "waiting_players":
+            self._toast("Aguardando o adversário conectar.")
+            return
+        if state.get("status") != "playing":
+            self._toast("Esta partida já terminou.")
+            return
+        square = self._game_screen_to_square()
+        if self.game_selected and square in self.game_targets:
+            payload = {
+                "type": "move",
+                "from": self.game_selected,
+                "to": square,
+                "ply": int(state.get("ply") or 0),
+            }
+            self.game_selected = None
+            self.game_targets.clear()
+            if self.online and not self.online.send_game(payload):
+                self._toast("Sem conexão. Reconectando...")
+            return
+        if self.game_selected == square:
+            self.game_selected = None
+            self.game_targets.clear()
+            return
+        if self.online:
+            self.online.send_game({"type": "legal", "square": square})
+        else:
+            self._toast("Conexão da partida indisponível.")
+
+    @staticmethod
+    def _format_clock(milliseconds):
+        seconds = max(0, int(milliseconds // 1000))
+        minutes, seconds = divmod(seconds, 60)
+        return "%02d:%02d" % (minutes, seconds)
+
+    def _game_clock(self, side):
+        state = self.game_state or {}
+        value = int(state.get("white_ms" if side == "w" else "black_ms") or 0)
+        if state.get("status") == "playing" and state.get("turn") == side:
+            value -= int(max(0.0, time.monotonic() - self.game_snapshot_mono) * 1000)
+        return self._format_clock(value)
+
+    def _draw_game(self):
+        g = self.g
+        self._fill(0, 0, W, H, C["bg"])
+        self._draw_topbar()
+        x, y, size = 20, 69, 352
+        board = self.boards.get(self.settings.get("board_theme", "wood")) or self.boards.get("wood")
+        if board:
+            g.copy(board, None, Rect(x, y, size, int(size * 552 / 512)))
+        else:
+            self._fill(x, y, size, size, C["green_dark"])
+        square_size = size / 8.0
+        rows = self._fen_board()
+        black = self.game_info.get("color") == "b"
+        state = self.game_state or {}
+        last_move = state.get("last_move") or {}
+        for screen_row in range(8):
+            for screen_col in range(8):
+                fen_row = 7 - screen_row if black else screen_row
+                fen_col = 7 - screen_col if black else screen_col
+                square = "abcdefgh"[fen_col] + str(8 - fen_row)
+                sx = int(x + screen_col * square_size)
+                sy = int(y + screen_row * square_size)
+                if square in (last_move.get("from"), last_move.get("to")):
+                    g.fill(sx, sy, int(square_size), int(square_size), (211, 167, 72, 90))
+                if square in self.game_targets:
+                    g.fill(sx, sy, int(square_size), int(square_size), (74, 194, 123, 105))
+                if square == self.game_selected:
+                    g.fill(sx, sy, int(square_size), int(square_size), (64, 153, 217, 120))
+                piece = rows[fen_row][fen_col]
+                if piece != ".":
+                    name = ("w" if piece.isupper() else "b") + piece.lower()
+                    texture = self.pieces.get(name)
+                    if texture:
+                        inset = int(square_size * (0.08 if piece.lower() == "p" else 0.10))
+                        g.copy(texture, None, Rect(
+                            sx + inset, sy + inset,
+                            int(square_size) - inset * 2,
+                            int(square_size) - inset * 2
+                        ))
+        cursor_x = int(x + self.game_cursor_col * square_size)
+        cursor_y = int(y + self.game_cursor_row * square_size)
+        g.border(cursor_x + 1, cursor_y + 1, int(square_size) - 2, int(square_size) - 2, C["cream"], 2)
+        if self.settings.get("show_coordinates", True):
+            for i, letter in enumerate("abcdefgh"):
+                sx = 7 - i if black else i
+                g.text(letter.upper(), int(x + sx * square_size + 3), y + size + 3, 7, C["muted"], "bold")
+            for i in range(8):
+                rank = i + 1 if black else 8 - i
+                g.text(str(rank), x - 11, int(y + i * square_size + 2), 7, C["muted"], "bold")
+        self._panel(383, 69, 246, 380)
+        color = self.game_info.get("color", state.get("color", "w"))
+        opponent = self.game_info.get("opponent") or {}
+        opponent_name = str(opponent.get("username") or (state.get("players", {}).get("black" if color == "w" else "white", {}).get("username") or "ADVERSÁRIO"))
+        own_name = str((self.auth_user or {}).get("username") or "VOCÊ")
+        opponent_side = "b" if color == "w" else "w"
+        own_side = color
+        g.text("PARTIDA RANQUEADA" if state.get("mode", self.game_info.get("mode")) == "ranked" else "PARTIDA CASUAL", 399, 85, 12, C["cream"], "barlow")
+        g.text("10 MINUTOS · 0 INCREMENTO", 399, 103, 7, C["muted"], "bold")
+        self._fill(397, 124, 218, 78, C["panel2"])
+        g.border(397, 124, 218, 78, C["green"] if state.get("turn") == opponent_side and state.get("status") == "playing" else C["edge"], 2 if state.get("turn") == opponent_side else 1)
+        g.text(opponent_name[:22].upper(), 410, 136, 9, C["cream"], "bold")
+        g.text("PRETAS" if opponent_side == "b" else "BRANCAS", 410, 153, 7, C["muted"], "bold")
+        g.text(self._game_clock(opponent_side), 410, 166, 22, C["cream"], "barlow")
+        self._fill(397, 216, 218, 78, C["panel2"])
+        g.border(397, 216, 218, 78, C["green"] if state.get("turn") == own_side and state.get("status") == "playing" else C["edge"], 2 if state.get("turn") == own_side else 1)
+        g.text(own_name[:22].upper(), 410, 228, 9, C["cream"], "bold")
+        g.text("BRANCAS" if own_side == "w" else "PRETAS", 410, 245, 7, C["muted"], "bold")
+        g.text(self._game_clock(own_side), 410, 258, 22, C["green"], "barlow")
+        status = str(state.get("status") or "connecting")
+        if status == "waiting_players":
+            label = "AGUARDANDO ADVERSÁRIO"
+        elif status == "playing":
+            if state.get("check"):
+                label = "XEQUE!"
+            else:
+                label = "SUA VEZ" if state.get("turn") == own_side else "VEZ DO ADVERSÁRIO"
+        elif status == "finished":
+            label = "PARTIDA FINALIZADA"
+        elif status == "aborted":
+            label = "PARTIDA CANCELADA"
+        else:
+            label = "CONECTANDO..."
+        g.text(label, 399, 313, 8, C["green"] if status in ("playing", "waiting_players") else C["muted"], "bold")
+        if state.get("draw_offer_by") and state.get("draw_offer_by") != (self.auth_user or {}).get("id"):
+            g.text("ADVERSÁRIO OFERECEU EMPATE", 399, 332, 7, C["orange"], "bold")
+        elif state.get("draw_offer_by"):
+            g.text("EMPATE OFERECIDO", 399, 332, 7, C["muted"], "bold")
+        if last_move.get("san"):
+            g.text("ÚLTIMO LANCE", 399, 352, 7, C["muted"], "bold")
+            g.text(str(last_move.get("san")), 399, 365, 10, C["cream"], "bold")
+        if state.get("status") == "finished":
+            g.text("RESULTADO  " + str(state.get("result") or "—"), 399, 388, 10, C["green"], "bold")
+            rating = self.rating_last_change or {}
+            if state.get("settlement_state") == "settled" and rating:
+                delta = int(rating.get("delta") or 0)
+                g.text("RAPID ELO  %d  %s%d" % (
+                    int(rating.get("rating_after") or 0),
+                    "+" if delta > 0 else "", delta
+                ), 399, 406, 8, C["cream"], "bold")
+            else:
+                g.text(str(state.get("result_reason") or "").replace("_", " ").upper()[:26], 399, 406, 7, C["muted"])
+            g.text("A: VOLTAR AO MENU", 399, 431, 8, C["cream"], "bold")
+        elif state.get("status") == "playing":
+            g.text("B: SELECIONAR / MOVER", 399, 418, 7, C["muted"], "bold")
+            g.text("Y: MENU DA PARTIDA", 399, 432, 7, C["muted"], "bold")
+        else:
+            g.text("AGUARDE A CONEXÃO DO OPONENTE", 399, 418, 7, C["muted"], "bold")
+            g.text("A: VOLTAR", 399, 432, 7, C["muted"], "bold")
+        if self.game_error:
+            g.text(self.game_error[:34], 22, 458, 7, C["danger"], "bold")
+        if self.game_menu:
+            self._fill(0, 0, W, H, (0, 0, 0, 185))
+            self._panel(150, 126, 340, 240, C["panel"])
+            g.text("MENU DA PARTIDA", 176, 148, 17, C["cream"], "barlow")
+            choices = ["OFERECER EMPATE", "ACEITAR EMPATE", "RECUSAR EMPATE", "DESISTIR DA PARTIDA", "VOLTAR AO TABULEIRO"]
+            for i, item in enumerate(choices):
+                self._button(174, 180 + i * 34, 291, 29, item, i == self.game_menu_selection)
+            g.text("B: CONFIRMAR   A/Y: FECHAR", 176, 357, 8, C["muted"], "bold")
+
+    def _handle_game_event(self, event):
+        et = int(event.type)
+        if self.game_menu:
+            if et in (0x600, 0x650):
+                axis = int(event.axis.axis)
+                if axis == 1:
+                    value = int(event.axis.value)
+                    current = -1 if value < -16000 else (1 if value > 16000 else 0)
+                    previous = self.axis_state[1]
+                    self.axis_state[1] = current
+                    if current and current != previous:
+                        self.game_menu_selection = max(0, min(4, self.game_menu_selection + current))
+                return True
+            if et == 0x602:
+                hat = int(event.hat.value)
+                if hat & 0x01:
+                    self.game_menu_selection = max(0, self.game_menu_selection - 1)
+                elif hat & 0x04:
+                    self.game_menu_selection = min(4, self.game_menu_selection + 1)
+                return True
+            if et == 0x300:
+                key = event.key.keysym.sym
+                if key == 1073741906:
+                    self.game_menu_selection = max(0, self.game_menu_selection - 1)
+                elif key == 1073741905:
+                    self.game_menu_selection = min(4, self.game_menu_selection + 1)
+                elif key in (13, 10, 32):
+                    self._activate()
+                elif key in (27, 121):
+                    self.game_menu = False
+                return True
+            if et in (0x603, 0x651):
+                button = int(event.button.button)
+                if button == 1:
+                    self._activate()
+                elif button == 0 or button == 3:
+                    self.game_menu = False
+                elif button == 11:
+                    self.game_menu_selection = max(0, self.game_menu_selection - 1)
+                elif button == 12:
+                    self.game_menu_selection = min(4, self.game_menu_selection + 1)
+                return True
+            return True
+
+        if et in (0x600, 0x650):
+            axis = int(event.axis.axis)
+            if axis in (0, 1):
+                value = int(event.axis.value)
+                current = -1 if value < -16000 else (1 if value > 16000 else 0)
+                previous = self.axis_state[axis]
+                self.axis_state[axis] = current
+                if current and current != previous:
+                    if axis == 1:
+                        self._navigate_vertical(current)
+                    else:
+                        self._navigate_horizontal(current)
+            return True
+        if et == 0x602:
+            hat = int(event.hat.value)
+            if hat & 0x01:
+                self._navigate_vertical(-1)
+            elif hat & 0x04:
+                self._navigate_vertical(1)
+            elif hat & 0x08:
+                self._navigate_horizontal(-1)
+            elif hat & 0x02:
+                self._navigate_horizontal(1)
+            return True
+        if et == 0x300:
+            key = event.key.keysym.sym
+            if key == 1073741906:
+                self._navigate_vertical(-1)
+            elif key == 1073741905:
+                self._navigate_vertical(1)
+            elif key == 1073741904:
+                self._navigate_horizontal(-1)
+            elif key == 1073741903:
+                self._navigate_horizontal(1)
+            elif key in (13, 10, 32):
+                self._game_confirm()
+            elif key in (27, 8):
+                self._back()
+            elif key == 121:
+                self.game_menu = True
+                self.game_menu_selection = 0
+            return True
+        if et in (0x603, 0x651):
+            button = int(event.button.button)
+            if button == 1:
+                self._game_confirm()
+            elif button == 0:
+                self._back()
+            elif button == 3:
+                self.game_menu = True
+                self.game_menu_selection = 0
+            elif button == 2:
+                if self.online:
+                    self.online.send_game({"type": "draw_offer"})
+            elif button == 11:
+                self._navigate_vertical(-1)
+            elif button == 12:
+                self._navigate_vertical(1)
+            elif button == 13:
+                self._navigate_horizontal(-1)
+            elif button == 14:
+                self._navigate_horizontal(1)
+            return True
+        return True
+
+    def run(self):
+        try:
+            running = True
+            while running:
+                event = Event()
+                while self.g.s.SDL_PollEvent(__import__("ctypes").byref(event)):
+                    running = self.handle(event)
+                    if not running:
+                        break
+                if not running:
+                    break
+                self._poll_messages()
+                self._tick_online()
+                self.draw()
+                self.g.s.SDL_RenderPresent(self.g.renderer)
+                self.g.s.SDL_Delay(16)
+        finally:
+            try:
+                self.g.s.SDL_StopTextInput()
+            except Exception:
+                pass
+            self.start_select.reset()
+            self.g.close()
+
+def self_test():
+    required = [
+        APP / "darkz_login.py",
+        APP / "darkz_controls.py",
+        APP / "darkz_graphics.py",
+        APP / "darkz_auth.py",
+        APP / "darkz_online.py",
+        APP / "chess_settings.py",
+        ASSETS / "logo" / "darkz-mark.png",
+    ]
+    required.extend(ASSETS / "fonts" / name for name in (
+        "barlow-condensed-900.ttf", "manrope-400.ttf", "manrope-800.ttf"
+    ))
+    required.extend(ASSETS / "boards" / (name + ".png") for name in chess_settings.BOARD_THEMES)
+    required.extend(ASSETS / "pieces" / "sahne" / (name + ".png") for name in (
+        "wk", "wq", "wr", "wb", "wn", "wp", "bk", "bq", "br", "bb", "bn", "bp"
+    ))
+    missing = [str(item) for item in required if not item.is_file()]
+    required.extend([APP / "vendor" / "websocket" / "__init__.py"])
+    required.extend([APP / "vendor" / "websocket" / "__init__.py"])
+    if missing:
+        raise SystemExit("MISSING ASSETS:\n" + "\n".join(missing))
+    for path in (APP / "darkz_login.py", APP / "darkz_graphics.py", APP / "darkz_online.py", APP / "darkz_chess.py"):
+        compile(path.read_text(encoding="utf-8-sig"), str(path), "exec")
+    print("DARKZ CHESS BUILD 003 DEV SELF-TEST: PASS")
+    print("Display: 640x480")
+    print("UI: BUILD003 navigation, home, friends and profile foundation")
+    print("Input: B=confirm, A=back, X=profile, Y=system menu, L1/R1=pages, START+SELECT=exit")
+    print("Assets: 4 board themes, 12 transparent Sahne pieces, logo and fonts")
+    print("Authentication and multiplayer API:", darkz_auth.API_BASE)
+    print("Online transport: HTTPS matchmaking + hibernatable WebSocket")
+    print("Controls: B confirm, A back, D-pad/left stick navigate, Y game menu")
+    print("All required files present and Python sources compile.")
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--self-test", action="store_true")
+    args = parser.parse_args()
+    if args.self_test:
+        self_test()
+        return
+    app = DarkzChess()
+    app.run()
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        log("fatal: " + repr(exc) + "\n" + traceback.format_exc())
+        raise

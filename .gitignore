@@ -1,0 +1,10 @@
+node_modules/
+__pycache__/
+*.py[cod]
+*.log
+screenshots-runtime/
+screenshots-preview/
+release-build003/
+packaging/r36s-build003/
+.env
+.dev.vars

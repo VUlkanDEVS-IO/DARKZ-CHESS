@@ -1,0 +1,65 @@
+﻿name: DARKZ CHESS BUILD003 CI
+
+on:
+  push:
+    branches:
+      - build/build003-release
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: darkz-chess-build003-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Validate BUILD003
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Run complete test suite
+        run: npm run test:all
+
+      - name: Compile Python sources
+        run: python -m compileall -q client tests
+
+      - name: Run client self-test
+        run: python client/r36s/darkz_chess.py --self-test
+
+      - name: Bundle Cloudflare Worker (no deploy)
+        run: npm run build:worker
+
+      - name: Upload CI validation artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: darkz-chess-build003-ci-${{ github.sha }}
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            server/worker/worker.bundle.js
+            client/r36s/
+            server/migrations/
+            docs/build003/
+            tests/
+            package.json
+            package-lock.json
+

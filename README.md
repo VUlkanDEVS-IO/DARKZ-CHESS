@@ -1,30 +1,33 @@
-# DARKZ CHESS
+﻿# DARKZ CHESS — BUILD003
 
-DARKZ CHESS — R36S / ArkOS chess client with DARK LOGIN and real-time online matchmaking.
+**Version:** 0.3.0-dev  
+**Target:** R36S / ArkOS / RK3326 / ARM64 / SDL2 / 640×480
 
-## BUILD002 screenshots
+BUILD003 is developed on an isolated branch and is not yet an installable release.
 
-These are real captures from the running SDL2 client, rendered at **640×480**. They show the actual BUILD002 interface, not concept art or mockups.
+## Current implementation
 
-### DARK LOGIN
-![DARK LOGIN](screenshots/login.png)
+- Preserves the BUILD002 DARK LOGIN and casual online 10+0 compatibility path.
+- Reworks primary navigation to Home, Play, Friends, Profile and Settings.
+- Adds the BUILD003 Home dashboard and page layouts at native 640×480.
+- Implements the Rapid Elo calculation core (initial rating 1200; provisional K=40, established K=20).
+- Adds the additive D1 schema for ratings and social foundations.
+- Connects server-side rated-result settlement with idempotency protections.
+- Adds rating-aware ranked matchmaking with an expanding search window.
+- Keeps casual and friend-challenge modes outside Elo settlement.
 
-### Home
-![Home dashboard](screenshots/home.png)
+## Validation
 
-### Online matchmaking
-![Online matchmaking](screenshots/matchmaking.png)
+The development workspace passed its local automated suites, including the rating, settlement, ranked matchmaking, migration, navigation and online-client tests. GitHub Actions now repeats the test suite on every push to this branch, compiles the Python client, runs its self-test and bundles the Worker.
 
-### Settings
-![Settings](screenshots/settings.png)
+The CI workflow does **not** deploy the Cloudflare Worker or apply any D1 migration.
 
-## BUILD002
+## Still required before BUILD003 release
 
-- DARK LOGIN account registration and sign-in.
-- Real online matchmaking for authenticated players.
-- Unranked rapid games, 10 minutes per side (10+0).
-- Server-authoritative chess rules, clocks, and game state.
-- Reconnect support for live games.
-- 640×480 interface designed for the R36S.
+- Real two-account online E2E verification against an isolated staging Worker and D1 database.
+- Friend request, block, presence and direct-challenge backend implementation.
+- Complete profile/history integration and final UI review.
+- Final R36S-specific package, installer checks and dependency audit.
+- Physical R36S controller, performance and network testing.
 
-The R36S package and source release are maintained separately from this screenshot gallery. Physical R36S hardware testing is still pending.
+A passing CI run is not proof of real online operation or physical R36S compatibility. BUILD001 and BUILD002 release archives remain separate and unchanged.
