@@ -968,6 +968,7 @@ class DarkzChess:
         self.selection = (self.selection + direction) % len(PAGES)
         self.page = PAGES[self.selection]
         self.page_selection = 0
+        self.audio.play("menu")
         if self.page == "settings":
             self.setting_index = 0
 
@@ -1311,10 +1312,13 @@ class DarkzChess:
             self.game_cursor_row = max(0, min(7, self.game_cursor_row + int(direction)))
         elif self.page == "settings":
             self.setting_index = (self.setting_index + direction) % len(self.setting_items)
+            self.audio.play("menu")
         elif self.page == "play" and self.match_state not in ("joining", "queued", "cancelling"):
             self.page_selection = (self.page_selection + direction) % 5
+            self.audio.play("menu")
         else:
             self.selection = (self.selection + direction) % len(PAGES)
+            self.audio.play("menu")
 
     def _navigate_horizontal(self, direction):
         direction = -1 if int(direction) < 0 else 1
@@ -1322,13 +1326,17 @@ class DarkzChess:
             self.game_cursor_col = max(0, min(7, self.game_cursor_col + direction))
         elif self.page == "settings":
             self._change_setting(direction)
+            self.audio.play("menu")
         elif self.page == "play":
             if self._ranked_wait_prompt_visible():
                 self.ranked_wait_choice = (self.ranked_wait_choice + direction) % 2
+                self.audio.play("menu")
             elif self.match_state not in ("joining", "queued", "cancelling"):
                 self.page_selection = (self.page_selection + direction) % 5
+                self.audio.play("menu")
         elif self.page == "home":
             self.page_selection = 0
+            self.audio.play("menu")
     def _selected_match_mode(self):
         return "ranked" if int(getattr(self, "page_selection", 0)) == 0 else "casual"
 
@@ -2114,6 +2122,10 @@ class DarkzChess:
             except Exception:
                 pass
             self.start_select.reset()
+            try:
+                self.login_ui.flow.shutdown()
+            except Exception:
+                pass
             self._close_local_bot()
             try:
                 self.audio.close()
