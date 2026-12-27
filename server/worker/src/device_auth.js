@@ -100,12 +100,12 @@ export async function pollDeviceAuthorization(request,env) {
   if (!row) return json({error:"Device authorization not found."},404);
   if (Date.parse(row.expires_at)<=Date.now() && ["pending","approved"].includes(row.status)) {
     await env.DB.prepare("UPDATE device_authorizations SET status='expired' WHERE device_code_hash=? AND status IN ('pending','approved')").bind(hash).run();
-    return json({status:"expired"},410);
+    return json({status:"expired"});
   }
   if (row.status==="pending") return json({status:"authorization_pending",interval:DEVICE_POLL_INTERVAL},202);
-  if (row.status==="denied") return json({status:"denied"},410);
-  if (row.status==="expired") return json({status:"expired"},410);
-  if (row.status==="consumed") return json({status:"consumed"},409);
+  if (row.status==="denied") return json({status:"denied"});
+  if (row.status==="expired") return json({status:"expired"});
+  if (row.status==="consumed") return json({status:"consumed"});
   if (row.status!=="approved" || !row.user_id) return json({error:"Device authorization is invalid."},409);
 
   const user=await env.DB.prepare(
