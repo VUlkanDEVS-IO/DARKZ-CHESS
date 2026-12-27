@@ -38,6 +38,6 @@ assert.match(page, /loginBtn/);
 assert.match(page, /registerBtn/);
 assert.match(page, /\/api\/device\/approve/);
 assert.match(page, /\/api\/device\/deny/);
-assert.match(page, /frame-ancestors 'none'/);
+assert.match(pageResponse.headers.get("content-security-policy"), /frame-ancestors 'none'/);
 assert.doesNotMatch(page, /device_code/);
 console.log("DEVICE AUTH LOGIC AND VERIFICATION PAGE TESTS: PASS");
