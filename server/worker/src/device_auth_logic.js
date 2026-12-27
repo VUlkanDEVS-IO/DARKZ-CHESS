@@ -18,7 +18,7 @@ export function createUserCode(randomBytes) {
 
 export function normalizeUserCode(value) {
   if (typeof value !== "string") throw new TypeError("A device user code is required.");
-  const code = value.toUpperCase().replace(/[\\s-]/g, "");
+  const code = value.toUpperCase().replace(/[\s-]/g, "");
   if (code.length !== DEVICE_USER_CODE_LENGTH || [...code].some(character => !USER_CODE_ALPHABET.includes(character))) {
     throw new TypeError("Invalid device code.");
   }
