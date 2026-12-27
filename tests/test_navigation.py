@@ -3,6 +3,7 @@ from __future__ import annotations
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 CLIENT_DIR = Path(__file__).resolve().parents[1] / "client" / "r36s"
 sys.path.insert(0, str(CLIENT_DIR))
@@ -24,6 +25,7 @@ class NavigationRegistryTests(unittest.TestCase):
 
     def test_navigation_cycles_forward_and_backward(self):
         app = object.__new__(darkz_chess.DarkzChess)
+        app.audio = SimpleNamespace(play=lambda event: None)
         app.selection = 0
         app.page = "home"
         app.page_selection = 0
@@ -96,19 +98,31 @@ class NavigationRegistryTests(unittest.TestCase):
         app.page_selection = 1
         self.assertEqual(app._selected_match_mode(), "casual")
 
-    def test_play_horizontal_navigation_toggles_two_modes(self):
+    def test_play_horizontal_navigation_cycles_five_modes(self):
         app = object.__new__(darkz_chess.DarkzChess)
+        app.audio = SimpleNamespace(play=lambda event: None)
         app.page = "play"
         app.stage = "app"
         app.page_selection = 0
         app.match_state = "idle"
 
-        app._navigate_horizontal(1)
-        self.assertEqual(app.page_selection, 1)
-        app._navigate_horizontal(1)
-        self.assertEqual(app.page_selection, 0)
+        for expected in (1, 2, 3, 4, 0):
+            app._navigate_horizontal(1)
+            self.assertEqual(app.page_selection, expected)
         app._navigate_horizontal(-1)
-        self.assertEqual(app.page_selection, 1)
+        self.assertEqual(app.page_selection, 4)
+
+    def test_play_vertical_navigation_cycles_five_modes(self):
+        app = object.__new__(darkz_chess.DarkzChess)
+        app.audio = SimpleNamespace(play=lambda event: None)
+        app.page = "play"
+        app.stage = "app"
+        app.page_selection = 0
+        app.match_state = "idle"
+
+        for expected in (1, 2, 3, 4, 0):
+            app._navigate_vertical(1)
+            self.assertEqual(app.page_selection, expected)
 
 
 if __name__ == "__main__":
