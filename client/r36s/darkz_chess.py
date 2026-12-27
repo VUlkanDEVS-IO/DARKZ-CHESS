@@ -15,6 +15,9 @@ from darkz_controls import StartSelectChord
 from darkz_graphics import Graphics, Rect, Event
 from darkz_login import LoginController
 from darkz_online import OnlineClient, OnlineError
+from darkz_audio import AudioFeedback
+from darkz_game_feedback import MoveAnimation, classify_result, result_actions
+from darkz_analysis import analyze_pgn
 
 APP = Path(__file__).resolve().parent
 ASSETS = APP / "assets"
@@ -65,6 +68,18 @@ class DarkzChess:
             for name in ("wk", "wq", "wr", "wb", "wn", "wp", "bk", "bq", "br", "bb", "bn", "bp")
         }
         self.settings = chess_settings.load_settings()
+        self.audio = AudioFeedback(self.g.s, self.settings)
+        self.move_animation = MoveAnimation()
+        self._animated_piece = None
+        self._animated_move = None
+        self._capture_flash_until = 0.0
+        self.result_modal = False
+        self.result_selection = 0
+        self.result_outcome = None
+        self.result_action_keys = ()
+        self.result_signature = None
+        self.analysis_result = None
+        self.analysis_busy = False
         self.messages = queue.Queue()
         self.stage = "login"
         self.page = "home"
@@ -88,7 +103,7 @@ class DarkzChess:
         self.last_axis_event = None
         self.last_text_event = None
         self.exit_requested = False
-        self.setting_items = ["board_theme", "show_coordinates", "logout"]
+        self.setting_items = ["board_theme", "animations", "sound", "sound_volume", "sound_muted", "show_coordinates", "logout"]
         self.setting_index = 0
         self.online = None
         self.match_state = "idle"
@@ -114,6 +129,17 @@ class DarkzChess:
         self.game_menu_selection = 0
         self.game_last_ping = 0.0
         self.game_result_toast = False
+        self.move_animation = MoveAnimation()
+        self._animated_piece = None
+        self._animated_move = None
+        self._capture_flash_until = 0.0
+        self.result_modal = False
+        self.result_selection = 0
+        self.result_outcome = None
+        self.result_action_keys = ()
+        self.result_signature = None
+        self.analysis_result = None
+        self.analysis_busy = False
         self.session = darkz_auth.load_session()
         
         self._start_health_check()
@@ -599,23 +625,29 @@ class DarkzChess:
 
         g.text("Estatísticas competitivas serão exibidas após a ativação do Elo.", 174, 365, 7, C["muted"])
     def _setting_label(self, key):
-        if key == "board_theme":
-            return "TEMA DO TABULEIRO"
-        if key == "sound":
-            return "EFEITOS SONOROS"
-        if key == "show_coordinates":
-            return "COORDENADAS"
-        if key == "language":
-            return "IDIOMA"
-        return "SAIR DA CONTA"
+        labels = {
+            "board_theme": "TEMA DO TABULEIRO",
+            "animations": "ANIMAÇÕES DE PEÇAS",
+            "sound": "EFEITOS SONOROS",
+            "sound_volume": "VOLUME DOS EFEITOS",
+            "sound_muted": "MUDO",
+            "show_coordinates": "COORDENADAS",
+            "language": "IDIOMA",
+            "logout": "SAIR DA CONTA",
+        }
+        return labels.get(key, key.upper())
 
     def _setting_value(self, key):
         if key == "board_theme":
             return str(self.settings.get(key, "wood")).upper()
         if key == "language":
             return "PORTUGUÊS" if self.settings.get(key) == "pt-BR" else "ENGLISH"
+        if key == "sound_volume":
+            return "%d%%" % int(self.settings.get(key, 70))
         if key == "logout":
             return "DARK LOGIN"
+        if key == "sound_muted":
+            return "SIM" if self.settings.get(key) else "NÃO"
         return "ATIVADO" if self.settings.get(key) else "DESATIVADO"
 
     def _draw_settings(self):
@@ -749,10 +781,26 @@ class DarkzChess:
             themes = list(chess_settings.BOARD_THEMES)
             idx = themes.index(self.settings.get("board_theme", "wood"))
             self.settings["board_theme"] = themes[(idx + direction) % len(themes)]
+        elif key == "sound_volume":
+            self.settings[key] = max(0, min(100, int(self.settings.get(key, 70)) + int(direction) * 10))
+            self.audio.set_volume(self.settings[key])
+            self.audio.play("menu")
+        elif key == "sound_muted":
+            self.settings[key] = not bool(self.settings.get(key))
+            self.audio.set_muted(self.settings[key])
+            if not self.settings[key]:
+                self.audio.play("menu")
+        elif key == "sound":
+            self.settings[key] = not bool(self.settings.get(key))
+            self.audio.set_enabled(self.settings[key])
+            if self.settings[key]:
+                self.audio.play("menu")
         elif key == "language":
             self.settings["language"] = "en" if self.settings.get("language") == "pt-BR" else "pt-BR"
         else:
             self.settings[key] = not bool(self.settings.get(key))
+            if key == "animations" and not self.settings[key]:
+                self.move_animation.active = False
         chess_settings.save_settings(self.settings)
 
     def _activate(self):
@@ -1119,6 +1167,15 @@ class DarkzChess:
         self.game_cursor_row = 6
         self.game_menu = False
         self.game_result_toast = False
+        self.move_animation = MoveAnimation()
+        self._animated_piece = None
+        self._animated_move = None
+        self._capture_flash_until = 0.0
+        self.result_modal = False
+        self.result_selection = 0
+        self.result_outcome = None
+        self.result_action_keys = ()
+        self.result_signature = None
         self.game_connection_lost = False
         self.game_error = ""
         self.match_state = "connecting"
@@ -1481,6 +1538,10 @@ class DarkzChess:
             except Exception:
                 pass
             self.start_select.reset()
+            try:
+                self.audio.close()
+            except Exception:
+                pass
             self.g.close()
 
 def self_test():
