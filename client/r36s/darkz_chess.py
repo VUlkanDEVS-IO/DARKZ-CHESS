@@ -195,6 +195,146 @@ class DarkzChess:
         self.toast = str(value)
         self.toast_until = time.monotonic() + 3.5
 
+    def _toast(self, value: str):
+        self.toast = str(value)
+        self.toast_until = time.monotonic() + 3.5
+
+    @staticmethod
+    def _piece_from_fen(fen, square):
+        if not isinstance(square, str) or len(square) != 2:
+            return None
+        rows = str(fen or "").split(" ", 1)[0].split("/")
+        if len(rows) != 8 or square[0] not in "abcdefgh" or square[1] not in "12345678":
+            return None
+        target_file = ord(square[0]) - ord("a")
+        target_row = 8 - int(square[1])
+        cursor = 0
+        for char in rows[target_row]:
+            if char.isdigit():
+                cursor += int(char)
+            else:
+                if cursor == target_file:
+                    return char
+                cursor += 1
+        return None
+
+    def _apply_game_state_feedback(self, previous, current):
+        if not isinstance(current, dict):
+            return
+        old = previous if isinstance(previous, dict) else {}
+        old_ply = int(old.get("ply") or 0)
+        new_ply = int(current.get("ply") or 0)
+        last = current.get("last_move") or {}
+        if new_ply > old_ply and last.get("from") and last.get("to"):
+            san = str(last.get("san") or "")
+            old_fen = old.get("fen") or "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR"
+            moving_piece = self._piece_from_fen(old_fen, last.get("from"))
+            captured_piece = self._piece_from_fen(old_fen, last.get("to"))
+            captured = bool(last.get("captured")) or bool(captured_piece) or ("x" in san)
+            self._animated_piece = moving_piece
+            self._animated_move = dict(last)
+            if self.settings.get("animations", True) and moving_piece:
+                try:
+                    self.move_animation.start(
+                        last, moving_piece, captured=captured, duration=0.20,
+                        black=self.game_info.get("color") == "b"
+                    )
+                except (TypeError, ValueError):
+                    self.move_animation.active = False
+            else:
+                self.move_animation.active = False
+            if captured:
+                self._capture_flash_until = time.monotonic() + 0.55
+            if "O-O" in san:
+                self.audio.play("castle")
+            elif captured:
+                self.audio.play("capture")
+            elif "+" in san or "#" in san or current.get("check"):
+                self.audio.play("check")
+            else:
+                self.audio.play("move")
+
+        status = str(current.get("status") or "")
+        if status in ("finished", "aborted"):
+            signature = (
+                str(self.game_info.get("game_id") or ""),
+                str(current.get("result") or ""),
+                str(current.get("result_reason") or ""),
+                status
+            )
+            if signature != self.result_signature:
+                self.result_signature = signature
+                self.result_outcome = classify_result(
+                    current.get("result"), current.get("result_reason"),
+                    player_color=str(self.game_info.get("color") or "w"), status=status
+                )
+                self.result_action_keys = result_actions(self.result_outcome["outcome"])
+                self.result_selection = 0
+                self.result_modal = True
+                if self.result_outcome["outcome"] == "win":
+                    self.audio.play("win")
+                elif self.result_outcome["outcome"] == "loss":
+                    self.audio.play("loss")
+
+    def _result_choice_label(self, action):
+        return {"rematch": "JOGAR NOVAMENTE", "analyze": "ANALISAR PARTIDA",
+                "menu": "VOLTAR AO MENU"}.get(action, str(action).upper())
+
+    def _leave_finished_game(self):
+        if self.online:
+            try:
+                self.online.stop_game()
+            except Exception:
+                self.online.close()
+        self.stage = "app"
+        self.page = "home"
+        self.selection = PAGES.index("home")
+        self.page_selection = 0
+        self.result_modal = False
+        self.match_state = "idle"
+        self.match_joined_at = 0
+
+    def _start_analysis(self):
+        pgn = str((self.game_state or {}).get("pgn") or "")
+        self.analysis_busy = True
+        self.analysis_result = None
+        self.analysis_origin = "game" if self.stage == "game" else "menu"
+        self.stage = "app"
+        self.page = "analysis"
+        self.selection = PAGES.index("play")
+        self.page_selection = 0
+        if not pgn:
+            self.analysis_busy = False
+            self.analysis_result = {
+                "available": False,
+                "reason": "O servidor não forneceu o PGN desta partida.",
+                "summary": "PGN indisponível para análise local.",
+                "moves": [], "counts": {}, "plies": 0
+            }
+            return
+        def work():
+            try:
+                result = analyze_pgn(pgn)
+                self.messages.put(("analysis", result, ""))
+            except Exception as exc:
+                self.messages.put(("analysis", None, str(exc)))
+        threading.Thread(target=work, daemon=True, name="darkz-local-analysis").start()
+
+    def _activate_result_action(self):
+        if not self.result_action_keys:
+            return
+        action = self.result_action_keys[self.result_selection]
+        if action == "rematch":
+            selected_mode = str(self.game_info.get("mode") or self.match_mode or "casual")
+            self._leave_finished_game()
+            self.page = "play"
+            self.selection = PAGES.index("play")
+            self._start_matchmaking(selected_mode)
+        elif action == "analyze":
+            self._start_analysis()
+        else:
+            self._leave_finished_game()
+
     def _poll_messages(self):
         if self.stage == "login":
             device_result = self.login_ui.poll()
@@ -321,10 +461,22 @@ class DarkzChess:
                     self.game_connection_lost = True
                     self.game_error = str(error or "Conexão interrompida.")
                     self._toast(self.game_error[:70])
+            elif kind == "analysis":
+                self.analysis_busy = False
+                self.analysis_result = result if result else {
+                    "available": False,
+                    "reason": str(error or "Falha na análise local."),
+                    "summary": str(error or "A análise não pôde ser concluída."),
+                    "moves": [], "counts": {}, "plies": 0
+                }
+                if error:
+                    log("local PGN analysis: " + str(error))
             elif kind == "ws_message" and isinstance(result, dict):
                 msg_type = result.get("type")
                 if msg_type == "state":
-                    old_ply = int(self.game_state.get("ply") or 0) if self.game_state else -1
+                    previous_state = self.game_state
+                    self._apply_game_state_feedback(previous_state, result)
+                    old_ply = int(previous_state.get("ply") or 0) if previous_state else -1
                     new_ply = int(result.get("ply") or 0)
                     if old_ply != -1 and new_ply != old_ply:
                         self.game_selected = None
