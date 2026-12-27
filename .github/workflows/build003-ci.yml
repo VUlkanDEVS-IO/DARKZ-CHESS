@@ -5,6 +5,9 @@ on:
     branches:
       - build/build003-release
       - feature/r36s-device-login-game-polish
+  pull_request:
+    branches:
+      - build/build003-release
   workflow_dispatch:
 
 permissions:
@@ -35,6 +38,72 @@ jobs:
         run: npm ci
       - name: Run complete test suite
         run: npm run test:all
+      - name: Fetch GLIBC-compatible Ubuntu ARM64 Stockfish 9
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p client/r36s/engine
+          curl --fail --location --retry 3 \
+            https://old-releases.ubuntu.com/ubuntu/dists/eoan/universe/binary-arm64/Packages.gz \
+            -o /tmp/ubuntu-eoan-arm64-Packages.gz
+          STOCKFISH_SHA="$(python - <<'PY'
+          import gzip
+          import re
+          with gzip.open("/tmp/ubuntu-eoan-arm64-Packages.gz", "rt", encoding="utf-8") as stream:
+              stanzas = stream.read().split("\n\n")
+          for stanza in stanzas:
+              values = dict(line.split(": ", 1) for line in stanza.splitlines() if ": " in line)
+              if (values.get("Package") == "stockfish" and
+                  values.get("Version") == "9-2" and
+                  values.get("Architecture") == "arm64"):
+                  if not values.get("Filename", "").endswith("/stockfish_9-2_arm64.deb"):
+                      raise SystemExit("Unexpected Stockfish archive filename.")
+                  print(values["SHA256"])
+                  break
+          else:
+              raise SystemExit("Pinned Stockfish 9-2 ARM64 package was not found in Ubuntu Eoan.")
+          PY
+          )"
+          test "${#STOCKFISH_SHA}" -eq 64
+          curl --fail --location --retry 3 \
+            https://old-releases.ubuntu.com/ubuntu/pool/universe/s/stockfish/stockfish_9-2_arm64.deb \
+            -o /tmp/stockfish_9-2_arm64.deb
+          echo "$STOCKFISH_SHA  /tmp/stockfish_9-2_arm64.deb" | sha256sum --check -
+          mkdir -p /tmp/stockfish-root
+          dpkg-deb --extract /tmp/stockfish_9-2_arm64.deb /tmp/stockfish-root
+          STOCKFISH_BIN="$(find /tmp/stockfish-root -type f -name stockfish -perm /111 -print -quit)"
+          test -n "$STOCKFISH_BIN"
+          readelf -h "$STOCKFISH_BIN" | grep -q "AArch64"
+          python - "$STOCKFISH_BIN" <<'PY'
+          import re
+          import subprocess
+          import sys
+          binary = sys.argv[1]
+          output = subprocess.check_output(["readelf", "--version-info", binary], text=True)
+          versions = [tuple(map(int, item.split("."))) for item in re.findall(r"GLIBC_(\d+\.\d+)", output)]
+          if not versions:
+              raise SystemExit("Stockfish binary exposes no GLIBC symbol versions.")
+          maximum = max(versions)
+          print("Stockfish ARM64 maximum GLIBC: %d.%d" % maximum)
+          if maximum > (2, 30):
+              raise SystemExit("Stockfish requires GLIBC newer than the R36S target (2.30).")
+          PY
+          install -m 755 "$STOCKFISH_BIN" client/r36s/engine/stockfish
+          COPYRIGHT="$(find /tmp/stockfish-root/usr/share/doc -path '*stockfish*/copyright' -print -quit)"
+          test -n "$COPYRIGHT"
+          cat /usr/share/common-licenses/GPL-3 "$COPYRIGHT" > client/r36s/engine/STOCKFISH-COPYING.txt
+          cat > client/r36s/engine/STOCKFISH-AUTHORS.txt <<'EOF'
+          Stockfish 9 contributors include Tord Romstad, Marco Costalba,
+          Joona Kiiski and Gary Linscott. Portions of rkiss.h are credited
+          to Heinz van Saanen. See STOCKFISH-COPYING.txt and the upstream
+          source archive for complete attribution.
+          EOF
+          cat > client/r36s/engine/STOCKFISH-SOURCE.txt <<'EOF'
+          Binary: stockfish_9-2_arm64.deb from Ubuntu Eoan (old-releases archive).
+          Source: https://old-releases.ubuntu.com/ubuntu/pool/universe/s/stockfish/stockfish_9.orig.tar.gz
+          Packaging: https://old-releases.ubuntu.com/ubuntu/pool/universe/s/stockfish/stockfish_9-2.debian.tar.xz
+          Package checksum is taken from the Ubuntu Eoan arm64 Packages index and verified before extraction.
+          EOF
       - name: Generate original SFX assets
         run: python tools/generate_sfx.py
       - name: Compile Python sources
