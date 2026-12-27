@@ -99,6 +99,23 @@ class LocalBotTests(unittest.TestCase):
         finally:
             game.close()
 
+    def test_search_timeout_restores_the_original_board(self):
+        game = LocalBotGame(0, engine_path="/missing/stockfish")
+        try:
+            before = game.board.fen()
+            original = game._fallback_search
+            def fail_below_root(depth, alpha, beta, deadline):
+                if depth < 2:
+                    raise TimeoutError("forced timeout")
+                return original(depth, alpha, beta, deadline)
+            game._fallback_search = fail_below_root
+            with self.assertRaises(TimeoutError):
+                game._fallback_search(2, -1000000, 1000000, 0)
+            self.assertEqual(game.board.fen(), before)
+            self.assertEqual(len(game.board.move_stack), 0)
+        finally:
+            game.close()
+
     def test_terminal_status_distinguishes_stalemate(self):
         game = LocalBotGame(0, engine_path="/missing/stockfish")
         try:
