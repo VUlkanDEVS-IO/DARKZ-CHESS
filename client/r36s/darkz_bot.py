@@ -181,9 +181,12 @@ class LocalBotGame(object):
         best_score = -1000000
         for move in moves:
             self.board.push(move)
-            score, _ = self._fallback_search(depth - 1, -beta, -alpha, deadline)
-            score = -score
-            self.board.pop()
+            try:
+                score, _ = self._fallback_search(depth - 1, -beta, -alpha, deadline)
+                score = -score
+            finally:
+                # Always restore the root board when a bounded search aborts.
+                self.board.pop()
             if score > best_score:
                 best_score = score
                 best_move = move
