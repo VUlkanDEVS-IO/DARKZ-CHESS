@@ -54,6 +54,10 @@ class GameResultTests(unittest.TestCase):
         self.assertIn("abandonou", classify_result("0-1", "resignation", player_color="w")["subtitle"].lower())
         self.assertEqual(classify_result("1/2-1/2", "draw_agreement")["outcome"], "draw")
 
+    def test_win_loss_draw_and_stalemate_offer_rematch_analysis_and_menu(self):
+        for outcome in ("win", "loss", "draw", "stalemate"):
+            self.assertEqual(result_actions(outcome), ("rematch", "analyze", "menu"))
+
     def test_aborted_match_has_no_analysis_action(self):
         self.assertEqual(result_actions("aborted"), ("rematch", "menu"))
 

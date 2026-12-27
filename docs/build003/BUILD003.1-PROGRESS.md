@@ -1,6 +1,22 @@
-# SDD ledger — plan: docs/superpowers/plans/2026-12-27-r36s-device-login-game-polish.md
+# BUILD003.1 — Progress ledger
 
-Pre-flight: Task 1 produces Worker device-auth routes and Task 2 consumes the exact JSON contracts; Task 1 will return `device_code`, `user_code`, `verification_uri`, `interval`, `expires_in` from start and `status` values `authorization_pending`, `slow_down`, `authorized`, `expired`, `denied` from poll.
-Ruling: Use the existing Worker/D1 and user account system — avoids a second account store and preserves existing sessions.
-Ruling: Generate QR on R36S from verification URL containing only the short user code — never expose a device secret or bearer token in a QR.
-Ruling: Keep analysis fully local — user games/PGNs never leave R36S for evaluation.
+## Implemented in `feature/r36s-device-login-game-polish`
+
+- **DARK LOGIN QR:** additive D1 migration 0003, single-use device code, 10-minute expiry, authenticated approve/deny page, polling-to-session exchange, and QR matrix rendering on the R36S. The QR carries only the short verification URL/code; it never contains the device secret, password, or session token.
+- **R36S controller UX:** no username/password keyboard on the handheld; D-pad, analog stick, hat and physical buttons are deduplicated; board cursor, legal-destination markers and modal focus are visible.
+- **Endgame:** distinct win/loss/draw/stalemate/checkmate/timeout/resignation/abort copy, with rematch, local analysis and menu actions where appropriate.
+- **Motion and feedback:** eased 200 ms piece interpolation, last-move highlight, capture flash, check-king highlight and corresponding SFX.
+- **Audio:** seven original mono PCM cues (menu, move, capture, check, castle, win, loss), SDL2 queued-audio fallback, persistent mute/volume settings; assets are generated reproducibly by the checked-in synthesis tool for packaging.
+- **Open artwork:** Sahne Chess Pieces (MIT-0) plus CC0 board textures with local notices; no proprietary Chess.com assets are bundled.
+- **Free analysis:** Stockfish UCI PGN evaluation runs locally, uses one thread and bounded Hash/time/ply settings, and does not upload PGNs or positions. Move badges classify brilliant/great/best/good/inaccuracy/mistake/blunder/book/unrated.
+- **Local personalities:** NOVA, BRASA and MESTRE NOX with optional, rate-limited Portuguese dialogue tied to start, move, capture, check and result events.
+
+## Validation
+
+- CI for the previous branch head passed the full configured suite, Worker bundle, R36S self-test and package assembly. This follow-up adds explicit local-analysis, QR-page and move-metadata regressions to CI.
+- PR #1 continues to target `build/build003-release`; `main` remains untouched.
+
+## Explicitly not performed
+
+- No Worker deployment or D1 migration has been applied to production. Apply migration 0003 to the existing `darkz-chess-db` and publish the Worker only after reviewing the PR and confirming the production binding.
+- The complete BUILD003.1 client package still needs physical R36S smoke testing for QR login, animations, sound output, endgame controls and analysis responsiveness. The earlier BUILD003 Stockfish bot test is not a substitute for that full regression.

@@ -1,5 +1,6 @@
 import sys
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -7,6 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "client" / "r36s"))
 
 from darkz_login import LoginController
+from darkz_device_auth import DeviceLoginFlow
 
 
 class FakeFlow:
@@ -76,6 +78,25 @@ class DeviceLoginControllerTests(unittest.TestCase):
         authorized = {"type": "authorized", "token": "a" * 43, "user": {"username": "DarkUser"}}
         flow.events.append(authorized)
         self.assertEqual(controller.poll(), authorized)
+
+
+class QuietThread:
+    def __init__(self, *args, **kwargs):
+        self.started = False
+    def start(self):
+        self.started = True
+
+
+class DeviceLoginFlowRestartTests(unittest.TestCase):
+    def test_start_discards_queued_events_from_an_old_qr_challenge(self):
+        with patch("darkz_device_auth.threading.Thread", QuietThread):
+            flow = DeviceLoginFlow()
+            flow._events.put({"type": "challenge", "challenge": {"user_code": "OLDCODE1"}})
+            old_generation = flow._generation
+            flow.start()
+            self.assertGreater(flow._generation, old_generation)
+            self.assertIsNone(flow.poll_event())
+            flow.shutdown()
 
 
 if __name__ == "__main__":

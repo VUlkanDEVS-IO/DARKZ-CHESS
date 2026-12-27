@@ -51,6 +51,12 @@ class DeviceLoginFlow:
 
     def start(self):
         self._stop.set()
+        # Drop already-queued events so a restarted flow cannot display an old QR.
+        while True:
+            try:
+                self._events.get_nowait()
+            except queue.Empty:
+                break
         self._generation += 1
         generation = self._generation
         self._stop = threading.Event()

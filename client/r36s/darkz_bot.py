@@ -128,30 +128,24 @@ class LocalBotGame(object):
         ]
 
     def _move_record(self, move, san):
-        return {
-            "uci": move.uci(),
-            "san": san,
-            "from": chess.square_name(move.from_square),
-            "to": chess.square_name(move.to_square),
-            "captured": bool(move in self.board.move_stack and False),
-            "color": "w" if self.board.turn == chess.BLACK else "b",
-            "check": bool(self.board.is_check()),
-            "checkmate": bool(self.board.is_checkmate()),
-        }
-
-    def _apply_move(self, move):
-        san = self.board.san(move)
+        next_board = self.board.copy()
         record = {
             "uci": move.uci(),
             "san": san,
             "from": chess.square_name(move.from_square),
             "to": chess.square_name(move.to_square),
-            "captured": self.board.is_capture(move),
+            "captured": bool(self.board.is_capture(move)),
             "color": "w" if self.board.turn == chess.WHITE else "b",
         }
+        next_board.push(move)
+        record["check"] = bool(next_board.is_check())
+        record["checkmate"] = bool(next_board.is_checkmate())
+        return record
+
+    def _apply_move(self, move):
+        san = self.board.san(move)
+        record = self._move_record(move, san)
         self.board.push(move)
-        record["check"] = bool(self.board.is_check())
-        record["checkmate"] = bool(self.board.is_checkmate())
         self.last_move = record
         return record
 

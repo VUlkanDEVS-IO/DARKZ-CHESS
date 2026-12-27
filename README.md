@@ -31,3 +31,7 @@ The CI workflow does **not** deploy the Cloudflare Worker or apply any D1 migrat
 - Physical R36S controller, performance and network testing.
 
 A passing CI run is not proof of real online operation or physical R36S compatibility. BUILD001 and BUILD002 release archives remain separate and unchanged.
+
+## BUILD003.1 — R36S handheld experience
+
+The active development branch adds QR-based DARK LOGIN device authorization, controller-first board navigation, eased piece movement, endgame result actions, original SFX, local Stockfish PGN analysis and three offline bot personalities. See [BUILD003.1 progress](docs/build003/BUILD003.1-PROGRESS.md) and [PR #1](https://github.com/VUlkanDEVS-IO/DARKZ-CHESS/pull/1). Worker/D1 production rollout and full BUILD003.1 hardware smoke testing remain separate release gates.

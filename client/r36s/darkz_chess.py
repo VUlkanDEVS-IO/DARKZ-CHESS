@@ -153,7 +153,9 @@ class DarkzChess:
         self.analysis_result = None
         self.analysis_busy = False
         self.session = darkz_auth.load_session()
-        
+        if self.session:
+            self.login_ui.flow.shutdown()
+
         self._start_health_check()
         if self.session:
             self.stage = "boot"
@@ -1919,19 +1921,34 @@ class DarkzChess:
             g.text("%d LANCES ANALISADOS" % int(result.get("plies") or 0), 174, 138, 13, C["green"], "barlow")
             g.wrap(str(result.get("summary") or ""), 174, 163, 425, 8, C["cream"], "manrope", 3, 3)
             counts = result.get("counts") or {}
-            order = ("brilliant", "great", "best", "good", "inaccuracy", "mistake", "blunder")
-            labels = {"brilliant":"!! BRILHANTE", "great":"★ ÓTIMO", "best":"✓ MELHOR",
-                      "good":"• BOM", "inaccuracy":"?! IMPRECISÃO", "mistake":"? ERRO", "blunder":"?? BLUNDER"}
+            order = ("brilliant", "great", "best", "good", "inaccuracy", "mistake", "blunder", "book", "unrated")
+            badge_styles = {
+                "brilliant": ("!!", "BRILHANTE", (24, 63, 55, 255), (151, 233, 193, 255)),
+                "great": ("★", "ÓTIMO", (34, 62, 48, 255), (177, 224, 164, 255)),
+                "best": ("✓", "MELHOR", (34, 67, 49, 255), (159, 222, 168, 255)),
+                "good": ("•", "BOM", (46, 55, 42, 255), (214, 218, 177, 255)),
+                "inaccuracy": ("?!", "IMPRECISÃO", (75, 59, 30, 255), (245, 204, 114, 255)),
+                "mistake": ("?", "ERRO", (79, 48, 30, 255), (245, 164, 108, 255)),
+                "blunder": ("??", "BLUNDER", (82, 39, 39, 255), (255, 145, 137, 255)),
+                "book": ("◇", "ABERTURA", (39, 54, 62, 255), (171, 211, 230, 255)),
+                "unrated": ("—", "NÃO AVALIADO", (45, 48, 48, 255), (190, 197, 190, 255)),
+            }
             for index, key in enumerate(order):
-                if counts.get(key):
-                    g.text("%s  %d" % (labels[key], int(counts[key])), 174 + (index % 2) * 210,
-                           228 + (index // 2) * 23, 8, C["cream"], "bold")
+                count = int(counts.get(key) or 0)
+                if not count:
+                    continue
+                symbol, label, fill, ink = badge_styles[key]
+                bx = 174 + (index % 3) * 140
+                by = 226 + (index // 3) * 24
+                self._fill(bx, by, 130, 19, fill)
+                g.border(bx, by, 130, 19, ink, 1)
+                g.text("%s  %s  %d" % (symbol, label, count), bx + 7, by + 4, 7, ink, "bold")
             moves = result.get("moves") or []
             for index, item in enumerate(moves[-4:]):
-                y = 321 + index * 16
-                g.text("%s  %s  %s" % (
-                    str(item.get("ply") or ""), str(item.get("san") or ""),
-                    str(item.get("label") or "")
+                y = 323 + index * 16
+                g.text("%s  %s  %s  %s" % (
+                    str(item.get("ply") or ""), str(item.get("symbol") or ""),
+                    str(item.get("san") or ""), str(item.get("label") or "")
                 ), 174, y, 7, C["muted"], "manrope")
         g.text("A: VOLTAR AO RESULTADO / MENU", 174, 425, 8, C["cream"], "bold")
 

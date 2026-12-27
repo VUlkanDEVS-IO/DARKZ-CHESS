@@ -128,6 +128,21 @@ class LocalBotTests(unittest.TestCase):
         finally:
             game.close()
 
+    def test_move_metadata_records_correct_side_and_capture(self):
+        game = LocalBotGame(0, engine_path="/missing/stockfish")
+        try:
+            player_move = game.push_player_move("e2", "e4")
+            self.assertEqual(player_move["color"], "w")
+            self.assertFalse(player_move["captured"])
+            bot_move = game.apply_bot_move("d7d5")
+            self.assertEqual(bot_move["color"], "b")
+            self.assertFalse(bot_move["captured"])
+            capture = game.push_player_move("e4", "d5")
+            self.assertEqual(capture["color"], "w")
+            self.assertTrue(capture["captured"])
+        finally:
+            game.close()
+
     def test_close_is_safe_and_prevents_more_moves(self):
         game = LocalBotGame(0, engine_path="/missing/stockfish")
         game.close()

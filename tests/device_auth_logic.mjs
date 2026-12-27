@@ -7,6 +7,7 @@ import {
   DEVICE_CODE_TTL_MS,
   DEVICE_POLL_INTERVAL
 } from "../server/worker/src/device_auth_logic.js";
+import { deviceVerificationPage } from "../server/worker/src/device_auth.js";
 
 const code = createUserCode(Uint8Array.from([0,1,2,3,4,5,6,7]));
 assert.match(code, /^[A-HJ-NP-Z2-9]{8}$/);
@@ -25,4 +26,17 @@ assert.equal(
   new URL(buildVerificationUri("https://example.test/", "ABCD-EFGH")).searchParams.get("token"),
   null,
 );
-console.log("DEVICE AUTH LOGIC TESTS: PASS");
+const pageResponse = deviceVerificationPage();
+assert.equal(pageResponse.status, 200);
+assert.match(pageResponse.headers.get("content-type"), /text\/html/);
+assert.match(pageResponse.headers.get("cache-control"), /no-store/);
+const page = await pageResponse.text();
+assert.match(page, /id="approveBtn"/);
+assert.match(page, /id="denyBtn"/);
+assert.match(page, /\/api\/auth\/login/);
+assert.match(page, /\/api\/auth\/register/);
+assert.match(page, /\/api\/device\/approve/);
+assert.match(page, /\/api\/device\/deny/);
+assert.match(page, /frame-ancestors 'none'/);
+assert.doesNotMatch(page, /device_code/);
+console.log("DEVICE AUTH LOGIC AND VERIFICATION PAGE TESTS: PASS");
