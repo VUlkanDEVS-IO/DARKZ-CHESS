@@ -2134,6 +2134,9 @@ def self_test():
         APP / "darkz_game_feedback.py",
         APP / "darkz_personalities.py",
         APP / "darkz_bot.py",
+        APP / "engine" / "stockfish",
+        APP / "engine" / "STOCKFISH-COPYING.txt",
+        APP / "engine" / "STOCKFISH-AUTHORS.txt",
         APP / "chess_settings.py",
         APP / "vendor" / "chess" / "__init__.py",
         APP / "vendor" / "chess" / "engine.py",
@@ -2141,6 +2144,10 @@ def self_test():
         APP / "vendor" / "chess" / "LICENSE.txt",
         APP / "vendor" / "qrcode" / "__init__.py",
         APP / "vendor" / "qrcode" / "main.py",
+        APP / "vendor" / "qrcode" / "base.py",
+        APP / "vendor" / "qrcode" / "util.py",
+        APP / "vendor" / "qrcode" / "constants.py",
+        APP / "vendor" / "qrcode" / "LUT.py",
         APP / "vendor" / "qrcode" / "LICENSE",
         ASSETS / "logo" / "darkz-mark.png",
     ]
@@ -2155,13 +2162,12 @@ def self_test():
                     ("menu", "move", "capture", "check", "castle", "win", "loss"))
     missing = [str(item) for item in required if not item.is_file()]
     required.extend([APP / "vendor" / "websocket" / "__init__.py"])
-    required.extend([APP / "vendor" / "websocket" / "__init__.py"])
     if missing:
         raise SystemExit("MISSING ASSETS:\n" + "\n".join(missing))
     for path in (
         APP / "darkz_login.py", APP / "darkz_device_auth.py", APP / "darkz_audio.py",
         APP / "darkz_analysis.py", APP / "darkz_game_feedback.py", APP / "darkz_personalities.py",
-        APP / "darkz_graphics.py", APP / "darkz_online.py", APP / "darkz_chess.py"
+        APP / "darkz_bot.py", APP / "darkz_graphics.py", APP / "darkz_online.py", APP / "darkz_chess.py"
     ):
         compile(path.read_text(encoding="utf-8-sig"), str(path), "exec")
     print("DARKZ CHESS BUILD 003 DEV SELF-TEST: PASS")
