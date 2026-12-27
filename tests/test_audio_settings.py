@@ -37,6 +37,16 @@ class AudioSettingsTests(unittest.TestCase):
                     os.environ["DARKZ_CHESS_SETTINGS_FILE"] = old
 
 
+class AudioDeviceFallbackTests(unittest.TestCase):
+    def test_missing_sdl_audio_device_degrades_to_silence(self):
+        from darkz_audio import AudioFeedback
+        audio = AudioFeedback(sdl=object(), settings={"sound": True, "sound_volume": 80})
+        self.assertFalse(audio.available)
+        self.assertFalse(audio.play("move"))
+        audio.close()
+        self.assertFalse(audio.available)
+
+
 class PCMScalingTests(unittest.TestCase):
     def test_scale_pcm16_handles_mute_full_and_half_volume(self):
         from darkz_audio import scale_pcm16
