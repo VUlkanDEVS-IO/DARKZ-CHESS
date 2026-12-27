@@ -1,0 +1,30 @@
+DARKZ CHESS — THIRD-PARTY SOFTWARE NOTICES
+==========================================
+
+python-chess 0.31.4
+- Upstream: https://github.com/niklasf/python-chess/tree/v0.31.4
+- Copyright: Niklas Fiekas and contributors.
+- License: GNU General Public License version 3 or later (GPL-3.0-or-later).
+- Vendored under client/r36s/vendor/chess/.
+- The complete upstream license is in client/r36s/vendor/chess/LICENSE.txt.
+
+python-qrcode 7.4.2 (matrix-only subset)
+- Upstream: https://github.com/lincolnloop/python-qrcode/tree/v7.4.2
+- License: BSD 3-Clause.
+- Vendored under client/r36s/vendor/qrcode/.
+- The complete license is in client/r36s/vendor/qrcode/LICENSE.
+- Optional Pillow image renderers were removed; DARKZ renders the QR matrix with SDL2.
+
+Stockfish 9-2 (Ubuntu Eoan ARM64 package)
+- Package: stockfish_9-2_arm64.deb.
+- Archive: https://old-releases.ubuntu.com/ubuntu/pool/universe/s/stockfish/stockfish_9-2_arm64.deb
+- Source: https://old-releases.ubuntu.com/ubuntu/pool/universe/s/stockfish/stockfish_9.orig.tar.gz
+- Debian packaging: https://old-releases.ubuntu.com/ubuntu/pool/universe/s/stockfish/stockfish_9-2.debian.tar.xz
+- License: GNU General Public License version 3 or later (GPL-3.0-or-later).
+- The ARM64 executable is extracted at build time into client/r36s/engine/stockfish.
+- Package copyright and full GPL-3 text are included in client/r36s/engine/STOCKFISH-COPYING.txt.
+- Authors and source provenance are recorded in client/r36s/engine/STOCKFISH-AUTHORS.txt and STOCKFISH-SOURCE.txt.
+- The build checks that the binary is AArch64 and uses no GLIBC newer than 2.30.
+
+All other DARKZ CHESS application code remains part of this repository. See
+client/r36s/assets/ASSET-NOTICES.txt for third-party artwork credits.
