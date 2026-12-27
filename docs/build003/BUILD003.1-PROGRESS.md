@@ -13,10 +13,12 @@
 
 ## Validation
 
-- CI for the previous branch head passed the full configured suite, Worker bundle, R36S self-test and package assembly. This follow-up adds explicit local-analysis, QR-page and move-metadata regressions to CI.
-- PR #1 continues to target `build/build003-release`; `main` remains untouched.
+- GitHub Actions run **#79** for head `6469918eeff8c69bae6738abf32a6ef0bfdfd0a2` completed successfully.
+- All configured steps passed: full Node/Python test suite, ARM64 Stockfish acquisition and GLIBC 2.30 compatibility check, original SFX generation, Python compilation, client self-test, Worker bundling and R36S ZIP assembly.
+- The R36S development ZIP artifact was produced: `DARKZ-CHESS-R36S-BUILD003-DEV` (2,246,720 bytes; SHA-256 `98ec38fe817091632fb6206656c0c59ae3f40d7ff914096763ead43a768dc87c`).
+- PR #1 targets `build/build003-release`; `main` remains untouched.
 
 ## Explicitly not performed
 
-- No Worker deployment or D1 migration has been applied to production. Apply migration 0003 to the existing `darkz-chess-db` and publish the Worker only after reviewing the PR and confirming the production binding.
-- The complete BUILD003.1 client package still needs physical R36S smoke testing for QR login, animations, sound output, endgame controls and analysis responsiveness. The earlier BUILD003 Stockfish bot test is not a substitute for that full regression.
+- No Worker deployment or D1 migration has been applied to production. Apply migration 0003 to the existing `darkz-chess-db` and publish the Worker only after confirming the production D1 binding and reviewing the rollout.
+- The complete BUILD003.1 client package still needs physical R36S smoke testing for QR login, animations, sound output, endgame controls and analysis responsiveness. A previous Stockfish bot test is not a substitute for this full regression.
