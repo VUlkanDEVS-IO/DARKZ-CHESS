@@ -18,7 +18,7 @@ class NavigationRegistryTests(unittest.TestCase):
     def test_primary_navigation_contains_only_live_product_sections(self):
         self.assertEqual(
             darkz_chess.PAGES,
-            ("home", "play", "friends", "profile", "settings"),
+            ("home", "play", "study", "friends", "profile", "settings"),
         )
         self.assertEqual(len(darkz_chess.LABELS["pt-BR"]), len(darkz_chess.PAGES))
         self.assertEqual(len(darkz_chess.LABELS["en"]), len(darkz_chess.PAGES))
@@ -30,15 +30,19 @@ class NavigationRegistryTests(unittest.TestCase):
         app.page = "home"
         app.page_selection = 0
         app.setting_index = 0
+        app._study_open_browser = lambda: None
 
         app._change_page(1)
         self.assertEqual((app.page, app.selection), ("play", 1))
 
         app._change_page(1)
-        self.assertEqual((app.page, app.selection), ("friends", 2))
+        self.assertEqual((app.page, app.selection), ("study", 2))
+
+        app._change_page(1)
+        self.assertEqual((app.page, app.selection), ("friends", 3))
 
         app._change_page(-1)
-        self.assertEqual((app.page, app.selection), ("play", 1))
+        self.assertEqual((app.page, app.selection), ("study", 2))
 
     def test_navigation_wraps_from_settings_to_home(self):
         app = object.__new__(darkz_chess.DarkzChess)

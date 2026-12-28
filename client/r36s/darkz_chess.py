@@ -18,17 +18,18 @@ from darkz_online import OnlineClient, OnlineError
 from darkz_audio import AudioFeedback
 from darkz_game_feedback import MoveAnimation, classify_result, result_actions
 from darkz_analysis import analyze_pgn
+from darkz_pgn import PgnStudy, PgnError
 from darkz_bot import LocalBotGame, BOT_LEVELS
 from darkz_personalities import BotPersonality, BOT_PROFILES
 
 APP = Path(__file__).resolve().parent
 ASSETS = APP / "assets"
 W, H = 640, 480
-BUILD = "BUILD 003 · DEV"
-PAGES = ("home", "play", "friends", "profile", "settings")
+BUILD = "BUILD 004 · DEV"
+PAGES = ("home", "play", "study", "friends", "profile", "settings")
 LABELS = {
-    "pt-BR": ("INÍCIO", "JOGAR", "AMIGOS", "PERFIL", "CONFIG."),
-    "en": ("HOME", "PLAY", "FRIENDS", "PROFILE", "SETTINGS"),
+    "pt-BR": ("INÍCIO", "JOGAR", "PGN STUDIO", "AMIGOS", "PERFIL", "CONFIG."),
+    "en": ("HOME", "PLAY", "PGN STUDIO", "FRIENDS", "PROFILE", "SETTINGS"),
 }
 C = {
     "bg": (15, 19, 18, 255),
@@ -82,6 +83,14 @@ class DarkzChess:
         self.result_signature = None
         self.analysis_result = None
         self.analysis_busy = False
+        self.study = None
+        self.study_mode = "browser"
+        self.study_directory = None
+        self.study_entries = []
+        self.study_selection = 0
+        self.study_rows = []
+        self.study_scroll = 0
+        self.study_error = ""
         self.local_game = False
         self.local_bot = None
         self.local_bot_thinking = False
@@ -627,9 +636,9 @@ class DarkzChess:
             g.text(label, 29, y + 12, 9,
                    C["cream"] if active or selected else C["muted"], "bold")
         self._fill(20, 417, 106, 1, C["edge"])
-        g.text("BUILD 003 · DEV", 23, 427, 7, C["green"], "bold")
+        g.text("BUILD 004 · DEV", 23, 427, 7, C["green"], "bold")
         g.text("ARKOS / R36S", 23, 441, 7, C["muted"], "manrope")
-    def _draw_board(self, x=147, y=94, size=280, show_pieces=True):
+    def _draw_board(self, x=147, y=94, size=280, show_pieces=True, fen=None):
         g = self.g
         theme = self.settings.get("board_theme", "wood")
         board = self.boards.get(theme) or self.boards.get("wood")
@@ -639,7 +648,8 @@ class DarkzChess:
             g.fill(x, y, size, size, C["green_dark"])
         if show_pieces:
             sq = size / 8.0
-            for rank, row in enumerate(FEN_ROWS):
+            rows = self._fen_rows(fen) if fen else FEN_ROWS
+            for rank, row in enumerate(rows):
                 for file, piece in enumerate(row):
                     if piece == ".":
                         continue
@@ -860,11 +870,277 @@ class DarkzChess:
             self._button(166, y, 447, 31, self._setting_label(key) + "     /     " + self._setting_value(key), active)
         g.text("B: ALTERAR    A: VOLTAR    L1/R1: NAVEGAR", 167, 374, 7, C["muted"], "bold")
 
+    @staticmethod
+    def _fen_rows(fen):
+        placement = str(fen or "").split(" ")[0]
+        rows = []
+        for rank in placement.split("/"):
+            row = ""
+            for token in rank:
+                if token.isdigit():
+                    row += "." * int(token)
+                else:
+                    row += token
+            rows.append(row[:8].ljust(8, "."))
+        return tuple(rows[:8]) if len(rows) == 8 else FEN_ROWS
+
+    def _study_open_browser(self):
+        self.study = None
+        self.study_games = []
+        self.study_mode = "browser"
+        self.study_scroll = 0
+        preferred = APP / "PGN"
+        try:
+            preferred.mkdir(parents=True, exist_ok=True)
+            self.study_directory = preferred
+        except OSError:
+            fallback = Path.home() / "PGN"
+            try:
+                fallback.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                pass
+            self.study_directory = fallback
+        self._study_refresh()
+
+    def _study_refresh(self):
+        entries = []
+        directory = Path(self.study_directory or Path.home())
+        if directory.parent != directory:
+            entries.append(("parent", directory.parent))
+        try:
+            children = list(directory.iterdir())
+            children.sort(key=lambda item: (not item.is_dir(), item.name.lower()))
+            for item in children:
+                if item.name.startswith("."):
+                    continue
+                try:
+                    if item.is_dir():
+                        entries.append(("dir", item))
+                    elif item.is_file() and item.suffix.lower() == ".pgn":
+                        entries.append(("file", item))
+                except OSError:
+                    continue
+        except OSError as exc:
+            self.study_error = "Nao foi possivel listar a pasta: " + str(exc)
+        self.study_entries = entries
+        self.study_selection = max(0, min(self.study_selection, len(entries) - 1)) if entries else 0
+        self.study_scroll = max(0, min(self.study_scroll, max(0, len(entries) - 10)))
+        if self.study_selection < self.study_scroll:
+            self.study_scroll = self.study_selection
+        elif self.study_selection >= self.study_scroll + 10:
+            self.study_scroll = self.study_selection - 9
+
+    def _study_adjust_browser_scroll(self, count):
+        self.study_scroll = max(0, min(self.study_scroll, max(0, int(count) - 10)))
+        if self.study_selection < self.study_scroll:
+            self.study_scroll = self.study_selection
+        elif self.study_selection >= self.study_scroll + 10:
+            self.study_scroll = self.study_selection - 9
+
+    def _study_open_game(self, index=0):
+        if not self.study_games:
+            return
+        index = max(0, min(len(self.study_games) - 1, int(index)))
+        self.study_game_index = index
+        self.study = self.study_games[index]
+        self.study_mode = "review"
+        self.study_rows = self.study.tree_rows(limit=180)
+        self.study_selection = -1
+        self.study_scroll = 0
+        self.study_error = ""
+
+    def _study_open_file(self, path):
+        try:
+            games, errors = PgnStudy.from_file(path)
+        except (PgnError, OSError) as exc:
+            self.study_error = str(exc)
+            self._toast(self.study_error[:72])
+            return
+        self.study_games = games
+        self.study_scroll = 0
+        if len(games) > 1:
+            self.study_mode = "games"
+            self.study_selection = 0
+        else:
+            self._study_open_game(0)
+        if errors:
+            self.study_error = "%d aviso(s) no PGN" % len(errors)
+
+    def _study_sync_rows(self):
+        if not self.study:
+            return
+        self.study_rows = self.study.tree_rows(limit=180)
+        self.study_selection = -1
+        for index, row in enumerate(self.study_rows):
+            if row["node"] is self.study.node:
+                self.study_selection = index
+                break
+        self.study_scroll = max(0, min(self.study_scroll, max(0, len(self.study_rows) - 10)))
+        if self.study_selection >= 0 and self.study_selection < self.study_scroll:
+            self.study_scroll = self.study_selection
+        elif self.study_selection >= self.study_scroll + 10:
+            self.study_scroll = self.study_selection - 9
+
+    def _study_navigate_vertical(self, direction):
+        if self.study_mode == "browser":
+            if self.study_entries:
+                self.study_selection = max(0, min(len(self.study_entries) - 1,
+                                                  self.study_selection + int(direction)))
+                self._study_adjust_browser_scroll(len(self.study_entries))
+        elif self.study_mode == "games":
+            if self.study_games:
+                self.study_selection = max(0, min(len(self.study_games) - 1,
+                                                  self.study_selection + int(direction)))
+                self._study_adjust_browser_scroll(len(self.study_games))
+        elif self.study_mode == "review" and self.study_rows:
+            self.study_selection = max(-1, min(len(self.study_rows) - 1,
+                                               self.study_selection + int(direction)))
+            if self.study_selection < 0:
+                self.study.first()
+            else:
+                self.study.node = self.study_rows[self.study_selection]["node"]
+            self._study_sync_rows()
+        self.audio.play("menu")
+
+    def _study_navigate_horizontal(self, direction):
+        direction = -1 if int(direction) < 0 else 1
+        if self.study_mode == "browser":
+            if direction < 0:
+                parent = Path(self.study_directory).parent
+                if parent != Path(self.study_directory):
+                    self.study_directory = parent
+                    self.study_selection = 0
+                    self._study_refresh()
+            elif self.study_entries:
+                kind, target = self.study_entries[self.study_selection]
+                if kind == "dir":
+                    self.study_directory = target
+                    self.study_selection = 0
+                    self._study_refresh()
+                elif kind == "file":
+                    self._study_open_file(target)
+        elif self.study_mode == "games":
+            self.study_selection = max(0, min(len(self.study_games) - 1,
+                                              self.study_selection + direction))
+            self._study_adjust_browser_scroll(len(self.study_games))
+        elif self.study_mode == "review" and self.study:
+            parent = self.study.node.parent
+            if parent and len(parent.variations) > 1:
+                current = self.study.sibling_index()
+                target = (current + direction) % len(parent.variations)
+                self.study.node = parent.variations[target]
+                self._study_sync_rows()
+        self.audio.play("menu")
+
+    def _study_activate(self):
+        if self.study_mode == "browser":
+            if not self.study_entries:
+                self._toast("Nenhum arquivo PGN nesta pasta.")
+                return
+            kind, target = self.study_entries[self.study_selection]
+            if kind in ("dir", "parent"):
+                self.study_directory = target
+                self.study_selection = 0
+                self._study_refresh()
+            else:
+                self._study_open_file(target)
+        elif self.study_mode == "games":
+            self._study_open_game(self.study_selection)
+        elif self.study_mode == "review" and self.study:
+            if self.study.children:
+                self.study.next(0)
+                self._study_sync_rows()
+            else:
+                self._toast("Fim desta variante.")
+
+    def _study_back(self):
+        if self.study_mode == "review" and len(getattr(self, "study_games", [])) > 1:
+            self.study = None
+            self.study_mode = "games"
+            self.study_selection = getattr(self, "study_game_index", 0)
+            self._study_adjust_browser_scroll(len(self.study_games))
+        elif self.study_mode == "review":
+            self.study = None
+            self.study_mode = "browser"
+            self._study_refresh()
+        elif self.study_mode == "games":
+            self.study_mode = "browser"
+            self.study = None
+            self._study_refresh()
+        else:
+            self.page = "home"
+            self.selection = 0
+            self.page_selection = 0
+
+    def _draw_study(self):
+        g = self.g
+        g.text("PGN STUDIO", 151, 70, 19, C["cream"], "barlow")
+        if self.study_mode == "browser":
+            directory = str(self.study_directory or "")
+            g.text("ARQUIVOS LOCAIS  /  " + directory[-58:], 153, 96, 7, C["muted"])
+            self._panel(151, 115, 477, 286, C["panel"])
+            if not self.study_entries:
+                g.text("Esta pasta ainda nao tem arquivos .pgn.", 173, 151, 9, C["cream"])
+                g.text("Coloque seus PGNs na pasta PGN do DARKZ CHESS.", 173, 179, 7, C["muted"])
+            for visible, (kind, target) in enumerate(self.study_entries[self.study_scroll:self.study_scroll + 10]):
+                index = self.study_scroll + visible
+                y = 127 + visible * 25
+                name = "..  PASTA ANTERIOR" if kind == "parent" else target.name
+                prefix = "[DIR] " if kind == "dir" else ("[PGN] " if kind == "file" else "")
+                self._button(164, y, 450, 22, prefix + name[:61],
+                             index == self.study_selection, "")
+            g.text("D-PAD: SELECIONAR   DIREITA/B: ABRIR   ESQUERDA: PASTA PAI",
+                   164, 375, 7, C["muted"], "bold")
+        elif self.study_mode == "games":
+            g.text("SELECIONE UMA PARTIDA DO ARQUIVO", 153, 96, 7, C["muted"])
+            self._panel(151, 115, 477, 286, C["panel"])
+            for visible, game in enumerate(self.study_games[self.study_scroll:self.study_scroll + 10]):
+                index = self.study_scroll + visible
+                summary = game.summary()
+                label = "%s  -  %s vs %s  (%s)" % (
+                    index + 1, summary["white"], summary["black"], summary["result"])
+                self._button(164, 127 + visible * 25, 450, 22, label[:67],
+                             index == self.study_selection)
+            g.text("B: ABRIR PARTIDA   A: VOLTAR AOS ARQUIVOS", 164, 375, 7, C["muted"], "bold")
+        elif self.study_mode == "review" and self.study:
+            summary = self.study.summary()
+            g.text((summary["white"] + "  vs  " + summary["black"])[:47], 153, 96, 9, C["cream"], "bold")
+            fen = self.study.board.fen()
+            self._draw_board(158, 126, 232, fen=fen)
+            self._panel(405, 115, 223, 286, C["panel"])
+            g.text(("LANCE %d / %d" % (self.study.ply, summary["plies"])), 419, 129, 9, C["green"], "bold")
+            g.text(("RESULTADO  " + summary["result"])[:27], 419, 148, 7, C["muted"])
+            g.text(("EVENTO  " + summary["event"])[:29], 419, 164, 7, C["muted"])
+            g.text("ARVORE DE LANCES", 419, 187, 8, C["cream"], "bold")
+            rows = self.study_rows or self.study.tree_rows(limit=180)
+            for visible in range(10):
+                index = self.study_scroll + visible
+                if index >= len(rows):
+                    break
+                row = rows[index]
+                move_number = (row["ply"] + 1) // 2
+                side = "..." if row["ply"] % 2 == 0 else "."
+                prefix = ">" if index == self.study_selection else " "
+                indent = " " * min(5, row["depth"])
+                label = "%s%s%d%s %s" % (prefix, indent, move_number, side, row["san"])
+                if row["comment"]:
+                    label += " *"
+                g.text(label[:28], 421, 204 + visible * 17,
+                       7, C["green"] if index == self.study_selection else C["muted"], "bold" if index == self.study_selection else "manrope")
+            g.text("VARIANTE %d/%d" % (self.study.sibling_index() + 1,
+                                        max(1, self.study.sibling_count())), 419, 378, 7, C["green"])
+            g.text("DIRECIONAIS: LANCES / VARIANTES", 158, 390, 7, C["muted"], "bold")
+            g.text("B: PROXIMO   A: ARQUIVOS   L1/R1: LANCE", 158, 404, 7, C["muted"], "bold")
+        if self.study_error:
+            g.text(self.study_error[:70], 153, 419, 7, C["orange"], "bold")
+
     def _draw_content(self):
         if self.page == "home":
             self._draw_home()
         elif self.page == "play":
             self._draw_play()
+        elif self.page == "study":
+            self._draw_study()
         elif self.page == "friends":
             self._draw_friends()
         elif self.page == "profile":
@@ -958,6 +1234,9 @@ class DarkzChess:
         if self.modal == "system":
             self.modal = None
             return True
+        if self.page == "study":
+            self._study_back()
+            return True
         if self.page != "home":
             self.page = "home"
             self.selection = 0
@@ -970,6 +1249,8 @@ class DarkzChess:
         self.selection = (self.selection + direction) % len(PAGES)
         self.page = PAGES[self.selection]
         self.page_selection = 0
+        if self.page == "study":
+            self._study_open_browser()
         self.audio.play("menu")
         if self.page == "settings":
             self.setting_index = 0
@@ -977,6 +1258,8 @@ class DarkzChess:
     def _activate_page(self):
         self.page = PAGES[self.selection]
         self.page_selection = 0
+        if self.page == "study":
+            self._study_open_browser()
         if self.page == "settings":
             self.setting_index = 0
 
@@ -1095,6 +1378,8 @@ class DarkzChess:
             self.page = "play"
             self.selection = PAGES.index("play")
             self.page_selection = 0
+        elif self.page == "study":
+            self._study_activate()
         elif self.page == "play":
             if self._ranked_wait_prompt_visible():
                 if self.ranked_wait_choice == 0:
@@ -1298,9 +1583,15 @@ class DarkzChess:
             elif b == 14:
                 self._navigate_horizontal(1)
             elif b == 9:
-                self._change_page(-1)
+                if self.page == "study" and self.study_mode == "review" and self.study:
+                    self._study_navigate_vertical(-1)
+                else:
+                    self._change_page(-1)
             elif b == 10:
-                self._change_page(1)
+                if self.page == "study" and self.study_mode == "review" and self.study:
+                    self._study_navigate_vertical(1)
+                else:
+                    self._change_page(1)
             elif b == 2:
                 self.selection = PAGES.index("profile")
                 self.page = "profile"
@@ -1312,6 +1603,8 @@ class DarkzChess:
     def _navigate_vertical(self, direction):
         if self.stage == "game":
             self.game_cursor_row = max(0, min(7, self.game_cursor_row + int(direction)))
+        elif self.page == "study":
+            self._study_navigate_vertical(direction)
         elif self.page == "settings":
             self.setting_index = (self.setting_index + direction) % len(self.setting_items)
             self.audio.play("menu")
@@ -1326,6 +1619,8 @@ class DarkzChess:
         direction = -1 if int(direction) < 0 else 1
         if self.stage == "game":
             self.game_cursor_col = max(0, min(7, self.game_cursor_col + direction))
+        elif self.page == "study":
+            self._study_navigate_horizontal(direction)
         elif self.page == "settings":
             self._change_setting(direction)
             self.audio.play("menu")

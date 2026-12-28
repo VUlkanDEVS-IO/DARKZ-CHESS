@@ -4,33 +4,44 @@
 
 Build a fully offline PGN workspace for desktop and R36S. This work is isolated from BUILD003.1 and does not change the production Worker, D1 schema, DARK LOGIN, or multiplayer services.
 
-## Scope
-
-1. Import .pgn files from local storage.
-2. Handle multiple games in a single PGN file.
-3. Preserve all side variations and comments.
-4. Navigate positions forward/backward, jump to start/end, and select alternate branches.
-5. Display move tree, current board position, headers, and annotations.
-6. Save edited PGN locally; never upload a PGN or board position.
-7. Add Stockfish analysis as an optional local action after review navigation is stable.
-8. Keep the UI usable at 640x480 and with D-pad/controller input.
-
-## Implemented — Phase 1 (PGN core)
+## Phase 1 — PGN core
 
 - Added client/r36s/darkz_pgn.py with bounded 2 MiB import and 100-game cap.
-- Added multi-game parsing, metadata summaries, full variation-tree traversal, node navigation, PGN export, comment editing, and local save.
-- Added malformed/empty input rejection and UTF-8 BOM handling.
-- Added six focused regression tests in tests/test_pgn_studio.py.
-- Added the module to the client self-test compile/file checks.
+- Multi-game parsing, metadata summaries, full variation-tree traversal, node navigation, PGN export, comment editing, and local save.
+- Malformed/empty input rejection and UTF-8 BOM handling.
+- Six focused regression tests.
+
+## Phase 2 — Interface integration
+
+- Added PGN STUDIO to the main sidebar navigation.
+- Added local file browser rooted at the installed app's PGN directory; supports parent folders, subfolders, and .pgn files.
+- Added a game picker when a PGN contains multiple games.
+- Added review screen with live board rendering from the selected node's FEN, game metadata, and a scrollable move/variation tree.
+- Added D-pad and shoulder navigation for move-tree selection, left/right sibling variation selection, B to advance the main line, and A to return to the browser.
+- Browser and review remain fully offline; no PGN or position is uploaded.
+- Added UI/navigation tests, including file filtering, multi-game selection, variation navigation, and FEN-to-board rendering.
+
+## Controls
+
+- Browser: D-pad up/down selects entries; right or B opens a folder/file; left goes to the parent folder; A returns to the previous app page.
+- Multi-game picker: up/down selects a game; B opens it; A returns to files.
+- Review: up/down selects moves in the variation tree; left/right switches sibling variations; B advances the main line; A returns to files; L1/R1 step through adjacent tree nodes.
+- Physical mapping remains B=confirm and A=back.
+
+## File location
+
+The browser starts in the PGN folder inside the installed DARKZ-CHESS app folder. On R36S this is /roms/ports/DARKZ-CHESS/PGN/. Copy .pgn files there using SFTP/USB or another file manager. The app creates this folder on first opening PGN STUDIO.
+
+## Validation
+
+- Focused PGN core and UI tests pass.
+- Full automated suite and client self-test must pass before committing this phase.
+- Physical R36S control/render validation remains a release gate.
 
 ## Not yet implemented
 
-- In-app file browser and PGN Studio screen.
-- Interactive board and variation-tree controls.
-- Game selection UI for multi-game files.
-- Stockfish analysis integration from the PGN Studio screen.
-- R36S physical validation and final BUILD004 package.
+- In-screen comment editing and Save As controls.
+- Launching Stockfish analysis directly from the PGN Studio review screen.
+- Physical R36S validation and final BUILD004 installer.
 
-## Release gates
-
-Do not label BUILD004 as a finished release until the UI, automated suites, package contents, and physical R36S smoke tests pass. BUILD003.1 remains the stable fallback.
+BUILD003.1 remains the stable fallback.
