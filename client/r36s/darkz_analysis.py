@@ -1,13 +1,37 @@
 from __future__ import annotations
 
+import atexit
 import io
 import os
 import shutil
+import threading
 from pathlib import Path
 
 from darkz_game_feedback import classify_move
 
 APP_DIR = Path(__file__).resolve().parent
+_POSITION_ENGINE = None
+_POSITION_ENGINE_PATH = None
+_POSITION_ENGINE_LOCK = threading.RLock()
+
+
+def shutdown_position_engine():
+    """Stop the reusable local analysis process cleanly."""
+    global _POSITION_ENGINE, _POSITION_ENGINE_PATH
+    with _POSITION_ENGINE_LOCK:
+        engine, _POSITION_ENGINE = _POSITION_ENGINE, None
+        _POSITION_ENGINE_PATH = None
+        if engine is not None:
+            try:
+                engine.quit()
+            except Exception:
+                try:
+                    engine.close()
+                except Exception:
+                    pass
+
+
+atexit.register(shutdown_position_engine)
 
 
 def find_engine(engine_path=None):
@@ -142,7 +166,8 @@ def analyze_pgn(pgn, engine_path=None, limit_ms=250, max_plies=120):
 
 
 def analyze_position(fen, engine_path=None, limit_ms=300):
-    """Analyze one FEN locally with a bounded UCI engine session."""
+    """Analyze one FEN locally, reusing a small Stockfish process between requests."""
+    global _POSITION_ENGINE, _POSITION_ENGINE_PATH
     executable = find_engine(engine_path)
     if not executable:
         return {"available": False, "reason": "Stockfish local nao encontrado.", "local_only": True}
@@ -150,24 +175,32 @@ def analyze_position(fen, engine_path=None, limit_ms=300):
         import chess
         import chess.engine
         board = chess.Board(str(fen))
-        engine = chess.engine.SimpleEngine.popen_uci(executable, timeout=8.0)
-        try:
-            options = getattr(engine, "options", {})
-            config = {}
-            if "Threads" in options:
-                config["Threads"] = 1
-            if "Hash" in options:
-                config["Hash"] = 8
-            if config:
-                engine.configure(config)
-            info = engine.analyse(board, chess.engine.Limit(time=max(0.08, min(0.8, int(limit_ms) / 1000.0))))
+        think_ms = max(80, min(800, int(limit_ms)))
+        with _POSITION_ENGINE_LOCK:
+            if _POSITION_ENGINE is not None and _POSITION_ENGINE_PATH != executable:
+                shutdown_position_engine()
+            if _POSITION_ENGINE is None:
+                engine = chess.engine.SimpleEngine.popen_uci(executable, timeout=8.0)
+                _POSITION_ENGINE = engine
+                _POSITION_ENGINE_PATH = executable
+                options = getattr(engine, "options", {})
+                config = {}
+                if "Threads" in options:
+                    config["Threads"] = 1
+                if "Hash" in options:
+                    config["Hash"] = 8
+                if config:
+                    engine.configure(config)
+            info = _POSITION_ENGINE.analyse(
+                board, chess.engine.Limit(time=think_ms / 1000.0)
+            )
             score = info["score"].pov(board.turn)
             best = info.get("pv") or []
             move = board.san(best[0]) if best else "--"
             return {"available": True, "score": score.score(mate_score=100000),
                     "mate": score.mate(), "best_move": move, "depth": info.get("depth", 0),
-                    "local_only": True, "engine": Path(executable).name}
-        finally:
-            engine.quit()
+                    "local_only": True, "engine": Path(executable).name,
+                    "engine_reused": True, "think_ms": think_ms}
     except Exception as exc:
+        shutdown_position_engine()
         return {"available": False, "reason": str(exc), "local_only": True}

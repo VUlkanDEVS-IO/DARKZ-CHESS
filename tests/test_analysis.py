@@ -59,6 +59,12 @@ def sample_pgn():
 
 
 class LocalAnalysisTests(unittest.TestCase):
+    def setUp(self):
+        darkz_analysis.shutdown_position_engine()
+
+    def tearDown(self):
+        darkz_analysis.shutdown_position_engine()
+
     def test_analysis_uses_bounded_local_engine_and_classifies_both_sides(self):
         engine = FakeAnalysisEngine([100, 160, 0, -100])
         with patch.object(darkz_analysis, "find_engine", return_value="/fake/stockfish"):
@@ -124,14 +130,44 @@ class LocalAnalysisTests(unittest.TestCase):
             with patch.object(chess.engine.SimpleEngine, "popen_uci", return_value=engine) as start:
                 result = darkz_analysis.analyze_position(fen, limit_ms=300)
         start.assert_called_once_with("/fake/stockfish", timeout=8.0)
-        self.assertTrue(engine.closed)
+        self.assertFalse(engine.closed)
         self.assertEqual(engine.configuration, {"Threads": 1, "Hash": 8})
         self.assertEqual(engine.positions, [fen])
+        darkz_analysis.shutdown_position_engine()
+        self.assertTrue(engine.closed)
         self.assertEqual(engine.limits, [0.3])
         self.assertTrue(result["available"])
         self.assertTrue(result["local_only"])
         self.assertEqual(result["best_move"], "e4")
         self.assertEqual(result["score"], 35)
+
+    def test_position_analysis_reuses_engine_process_across_positions(self):
+        class ReusableScore(FakePovScore):
+            def pov(self, turn):
+                return self
+            def mate(self):
+                return None
+        class ReusableEngine(FakeAnalysisEngine):
+            def analyse(self, board, limit):
+                self.positions.append(board.fen())
+                self.limits.append(limit.time)
+                return {"score": ReusableScore(18), "pv": [next(iter(board.legal_moves))], "depth": 9}
+        engine = ReusableEngine([])
+        with patch.object(darkz_analysis, "find_engine", return_value="/fake/stockfish"):
+            with patch.object(chess.engine.SimpleEngine, "popen_uci", return_value=engine) as start:
+                first = darkz_analysis.analyze_position(chess.Board().fen(), limit_ms=300)
+                second_board = chess.Board()
+                second_board.push_san("d4")
+                second = darkz_analysis.analyze_position(second_board.fen(), limit_ms=500)
+        start.assert_called_once_with("/fake/stockfish", timeout=8.0)
+        self.assertTrue(first["available"] and second["available"])
+        self.assertTrue(first["engine_reused"] and second["engine_reused"])
+        self.assertEqual(engine.positions, [chess.Board().fen(), second_board.fen()])
+        self.assertEqual(engine.limits, [0.3, 0.5])
+        self.assertEqual(engine.configuration, {"Threads": 1, "Hash": 8})
+        self.assertFalse(engine.closed)
+        darkz_analysis.shutdown_position_engine()
+        self.assertTrue(engine.closed)
 
     def test_position_analysis_reports_missing_engine_without_network_fallback(self):
         with patch.object(darkz_analysis, "find_engine", return_value=None):

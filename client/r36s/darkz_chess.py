@@ -17,7 +17,7 @@ from darkz_login import LoginController
 from darkz_online import OnlineClient, OnlineError
 from darkz_audio import AudioFeedback
 from darkz_game_feedback import MoveAnimation, classify_result, result_actions
-from darkz_analysis import analyze_pgn, analyze_position
+from darkz_analysis import analyze_pgn, analyze_position, shutdown_position_engine
 from darkz_pgn import PgnStudy, PgnError
 from darkz_bot import LocalBotGame, BOT_LEVELS
 from darkz_personalities import BotPersonality, BOT_PROFILES
@@ -2663,6 +2663,10 @@ class DarkzChess:
             except Exception:
                 pass
             self._close_local_bot()
+            try:
+                shutdown_position_engine()
+            except Exception:
+                pass
             try:
                 self.audio.close()
             except Exception:
