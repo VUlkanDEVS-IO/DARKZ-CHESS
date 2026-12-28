@@ -17,7 +17,7 @@ from darkz_login import LoginController
 from darkz_online import OnlineClient, OnlineError
 from darkz_audio import AudioFeedback
 from darkz_game_feedback import MoveAnimation, classify_result, result_actions
-from darkz_analysis import analyze_pgn
+from darkz_analysis import analyze_pgn, analyze_position
 from darkz_pgn import PgnStudy, PgnError
 from darkz_bot import LocalBotGame, BOT_LEVELS
 from darkz_personalities import BotPersonality, BOT_PROFILES
@@ -91,6 +91,11 @@ class DarkzChess:
         self.study_rows = []
         self.study_scroll = 0
         self.study_error = ""
+        self.study_editor = None
+        self.study_editor_text = ""
+        self.study_keyboard_index = 0
+        self.study_eval_busy = False
+        self.study_eval_result = None
         self.local_game = False
         self.local_bot = None
         self.local_bot_thinking = False
@@ -512,6 +517,9 @@ class DarkzChess:
             elif kind == "local_bot_error":
                 self.local_bot_thinking = False
                 self._toast("O bot não conseguiu jogar: " + str(error or "")[:48])
+            elif kind == "study_eval":
+                self.study_eval_busy = False
+                self.study_eval_result = result or {"available": False, "reason": str(error or "Falha na analise")}
             elif kind == "analysis":
                 self.analysis_busy = False
                 self.analysis_result = result if result else {
@@ -1072,6 +1080,108 @@ class DarkzChess:
             self.selection = 0
             self.page_selection = 0
 
+    def _study_edit_comment(self):
+        if not self.study:
+            return
+        self.study_editor = "comment"
+        self.study_editor_text = self.study.current_comment[:240]
+        self.study_keyboard_index = 0
+        self.g.s.SDL_StartTextInput()
+
+    def _study_save_as(self):
+        if not self.study:
+            return
+        source = Path(self.study.source_path) if self.study.source_path else None
+        self.study_editor = "save_as"
+        self.study_editor_text = ((source.stem + "-reviewed") if source else "reviewed-game")[:80]
+        self.study_keyboard_index = 32
+        self.g.s.SDL_StartTextInput()
+
+    def _study_save(self):
+        if not self.study:
+            return
+        try:
+            target = self.study.save()
+            self._toast("PGN salvo: " + target.name[:42])
+        except (PgnError, OSError) as exc:
+            self._toast("Nao foi possivel salvar: " + str(exc)[:48])
+
+    def _study_analyze_position(self):
+        if not self.study or self.study_eval_busy:
+            return
+        fen = self.study.board.fen()
+        self.study_eval_busy = True
+        self.study_eval_result = None
+        def work():
+            try:
+                result = analyze_position(fen, limit_ms=300)
+                self.messages.put(("study_eval", result, ""))
+            except Exception as exc:
+                self.messages.put(("study_eval", None, str(exc)))
+        threading.Thread(target=work, daemon=True, name="darkz-study-eval").start()
+
+    @staticmethod
+    def _study_keyboard_keys():
+        return list("QWERTYUIOPASDFGHJKL-ZXCVBNM,./") + ["SPACE", "BACK", "DONE", "CANCEL"]
+
+    def _study_keyboard_move(self, dx=0, dy=0):
+        index = int(getattr(self, "study_keyboard_index", 0))
+        row, col = divmod(index, 10)
+        row = max(0, min(3, row + int(dy)))
+        col = max(0, min(9, col + int(dx)))
+        candidate = row * 10 + col
+        if row == 3:
+            candidate = 30 + max(0, min(3, int(round(col * 3 / 9.0))))
+        elif candidate >= 30:
+            candidate = 29
+        self.study_keyboard_index = candidate
+
+    def _study_keyboard_activate(self):
+        keys = self._study_keyboard_keys()
+        index = max(0, min(len(keys) - 1, int(self.study_keyboard_index)))
+        key = keys[index]
+        if key == "DONE":
+            self._study_finish_editor(True)
+        elif key == "CANCEL":
+            self._study_finish_editor(False)
+        elif key == "BACK":
+            self.study_editor_text = self.study_editor_text[:-1]
+        else:
+            value = " " if key == "SPACE" else key
+            self.study_editor_text = (self.study_editor_text + value)[:240]
+
+    def _study_finish_editor(self, commit):
+        if self.study_editor is None:
+            return
+        self.g.s.SDL_StopTextInput()
+        if commit and self.study and self.study_editor == "comment":
+            self.study.add_comment(self.study_editor_text)
+            self._study_sync_rows()
+            self._toast("Comentario atualizado. Use Y para salvar o PGN.")
+        elif commit and self.study and self.study_editor == "save_as":
+            name = Path(self.study_editor_text.strip()).name
+            if not name:
+                self._toast("Digite um nome para o arquivo.")
+                self.g.s.SDL_StartTextInput()
+                return
+            if not name.lower().endswith(".pgn"):
+                name += ".pgn"
+            directory = Path(self.study_directory or (Path(self.study.source_path).parent if self.study.source_path else Path.home()))
+            target = directory / name
+            if target.exists():
+                self._toast("Esse arquivo ja existe. Escolha outro nome.")
+                self.g.s.SDL_StartTextInput()
+                return
+            try:
+                saved = self.study.save(target)
+                self._toast("Copia salva: " + saved.name[:42])
+            except (PgnError, OSError) as exc:
+                self._toast("Falha ao salvar copia: " + str(exc)[:42])
+                self.g.s.SDL_StartTextInput()
+                return
+        self.study_editor = None
+        self.study_editor_text = ""
+
     def _draw_study(self):
         g = self.g
         g.text("PGN STUDIO", 151, 70, 19, C["cream"], "barlow")
@@ -1129,8 +1239,37 @@ class DarkzChess:
                        7, C["green"] if index == self.study_selection else C["muted"], "bold" if index == self.study_selection else "manrope")
             g.text("VARIANTE %d/%d" % (self.study.sibling_index() + 1,
                                         max(1, self.study.sibling_count())), 419, 378, 7, C["green"])
-            g.text("DIRECIONAIS: LANCES / VARIANTES", 158, 390, 7, C["muted"], "bold")
+            comment = self.study.current_comment or "Sem comentario nesta posicao."
+            g.text(("NOTA: " + comment)[:34], 419, 397, 6, C["muted"])
+            g.text("X: NOTA   Y: SALVAR   L2: SALVAR COMO   R2: AVALIAR", 158, 390, 7, C["muted"], "bold")
             g.text("B: PROXIMO   A: ARQUIVOS   L1/R1: LANCE", 158, 404, 7, C["muted"], "bold")
+            if getattr(self, "study_eval_busy", False):
+                g.text("STOCKFISH: ANALISANDO...", 419, 414, 6, C["green"])
+            elif getattr(self, "study_eval_result", None):
+                result = self.study_eval_result
+                if result.get("available"):
+                    mate = result.get("mate")
+                    score_text = ("MATE " + str(mate)) if mate is not None else ("AVALIACAO %.2f" % (float(result.get("score") or 0) / 100.0))
+                    g.text((score_text + "  MELHOR: " + str(result.get("best_move") or "--"))[:34], 419, 414, 6, C["green"])
+                else:
+                    g.text("STOCKFISH: INDISPONIVEL", 419, 414, 6, C["orange"])
+        if self.study_editor:
+            self._fill(58, 104, 524, 286, (5, 9, 8, 245))
+            self._panel(58, 104, 524, 286, C["panel"])
+            g.text("SALVAR COMO" if self.study_editor == "save_as" else "ANOTAR POSICAO",
+                   82, 119, 14, C["cream"], "barlow")
+            g.wrap(self.study_editor_text or "Comentario vazio", 82, 148, 475, 9, C["green"], "manrope", 3, 3)
+            keys = self._study_keyboard_keys()
+            for index, key in enumerate(keys):
+                if index < 30:
+                    row, col = divmod(index, 10)
+                    x, y, width = 84 + col * 45, 211 + row * 31, 42
+                else:
+                    x, y, width = 84 + (index - 30) * 118, 309, 110
+                label = {"SPACE": "ESPACO", "BACK": "APAGAR", "DONE": "OK", "CANCEL": "CANCELAR"}.get(key, key)
+                self._button(x, y, width, 25, label,
+                             index == getattr(self, "study_keyboard_index", 0))
+            g.text("D-PAD: ESCOLHER   B: INSERIR/OK   A: APAGAR   ESC: CANCELAR", 82, 365, 7, C["muted"], "bold")
         if self.study_error:
             g.text(self.study_error[:70], 153, 419, 7, C["orange"], "bold")
 
@@ -1469,6 +1608,72 @@ class DarkzChess:
         if self._dedupe_event(event):
             return True
         chord = self._start_select_event(event)
+        if self.page == "study" and self.study_editor:
+            if et == 0x303:
+                raw = bytes(event.text.text).split(b"\0", 1)[0]
+                try:
+                    value = raw.decode("utf-8")
+                except UnicodeDecodeError:
+                    value = raw.decode("utf-8", "ignore")
+                self.study_editor_text = (self.study_editor_text + value)[:240]
+                return True
+            if et in (0x600, 0x650):
+                axis = int(event.axis.axis)
+                value = int(event.axis.value)
+                if axis in (0, 1):
+                    current = -1 if value < -16000 else (1 if value > 16000 else 0)
+                    previous = getattr(self, "study_editor_axis", [0, 0])[axis]
+                    states = list(getattr(self, "study_editor_axis", [0, 0]))
+                    states[axis] = current
+                    self.study_editor_axis = states
+                    if current and current != previous:
+                        self._study_keyboard_move(dx=current if axis == 0 else 0,
+                                                  dy=current if axis == 1 else 0)
+                return True
+            if et == 0x602:
+                hat = int(event.hat.value)
+                if hat & 0x01:
+                    self._study_keyboard_move(dy=-1)
+                elif hat & 0x04:
+                    self._study_keyboard_move(dy=1)
+                elif hat & 0x08:
+                    self._study_keyboard_move(dx=-1)
+                elif hat & 0x02:
+                    self._study_keyboard_move(dx=1)
+                return True
+            if et == 0x300:
+                key = int(event.key.keysym.sym)
+                if key == 1073741906:
+                    self._study_keyboard_move(dy=-1)
+                elif key == 1073741905:
+                    self._study_keyboard_move(dy=1)
+                elif key == 1073741904:
+                    self._study_keyboard_move(dx=-1)
+                elif key == 1073741903:
+                    self._study_keyboard_move(dx=1)
+                elif key in (13, 10, 32):
+                    self._study_keyboard_activate()
+                elif key in (8, 127):
+                    self.study_editor_text = self.study_editor_text[:-1]
+                elif key == 27:
+                    self._study_finish_editor(False)
+                return True
+            if et in (0x603, 0x651):
+                button = int(event.button.button)
+                if button == 1:
+                    self._study_keyboard_activate()
+                elif button == 0:
+                    self.study_editor_text = self.study_editor_text[:-1]
+                elif button == 11:
+                    self._study_keyboard_move(dy=-1)
+                elif button == 12:
+                    self._study_keyboard_move(dy=1)
+                elif button == 13:
+                    self._study_keyboard_move(dx=-1)
+                elif button == 14:
+                    self._study_keyboard_move(dx=1)
+                return True
+            return True
         if chord is not None:
             return chord
         if self.stage == "boot":
@@ -1524,8 +1729,18 @@ class DarkzChess:
             return True
         if et in (0x600, 0x650):
             axis = int(event.axis.axis)
-            if axis in (0, 1):
-                value = int(event.axis.value)
+            value = int(event.axis.value)
+            if axis in (4, 5) and self.page == "study" and self.study_mode == "review":
+                pressed = value > 16000
+                state_name = "study_r2_pressed" if axis == 5 else "study_l2_pressed"
+                previous = bool(getattr(self, state_name, False))
+                setattr(self, state_name, pressed)
+                if pressed and not previous:
+                    if axis == 5:
+                        self._study_analyze_position()
+                    else:
+                        self._study_save_as()
+            elif axis in (0, 1):
                 current = -1 if value < -16000 else (1 if value > 16000 else 0)
                 previous = self.axis_state[axis]
                 self.axis_state[axis] = current
@@ -1563,10 +1778,18 @@ class DarkzChess:
             elif key == 113:
                 return False
             elif key == 120:
-                self.selection = PAGES.index("profile")
-                self.page = "profile"
+                if self.page == "study" and self.study_mode == "review":
+                    self._study_edit_comment()
+                else:
+                    self.selection = PAGES.index("profile")
+                    self.page = "profile"
             elif key == 121:
-                self._show_system_menu()
+                if self.page == "study" and self.study_mode == "review":
+                    self._study_save()
+                else:
+                    self._show_system_menu()
+            elif key == 114 and self.page == "study" and self.study_mode == "review":
+                self._study_analyze_position()
             return True
         if et in (0x603, 0x651):
             b = int(event.button.button)
@@ -1593,10 +1816,16 @@ class DarkzChess:
                 else:
                     self._change_page(1)
             elif b == 2:
-                self.selection = PAGES.index("profile")
-                self.page = "profile"
+                if self.page == "study" and self.study_mode == "review":
+                    self._study_edit_comment()
+                else:
+                    self.selection = PAGES.index("profile")
+                    self.page = "profile"
             elif b == 3:
-                self._show_system_menu()
+                if self.page == "study" and self.study_mode == "review":
+                    self._study_save()
+                else:
+                    self._show_system_menu()
             return True
         return True
 
@@ -2498,7 +2727,7 @@ def self_test():
     print("PGN Studio core: import, multi-game parsing, full variations, navigation and save")
     print("Display: 640x480")
     print("UI: 420px board, animated feedback, endgame result modal and QR login")
-    print("Input: B=confirm, A=back, X=profile, Y=system menu, L1/R1=pages, START+SELECT=exit")
+    print("Input: B=confirm, A=back; PGN review: X=comment, Y=save, L2=save-as, R2=analyze")
     print("Assets: Sahne PNG pieces, CC0 board themes, QR and 7 original SFX cues")
     print("Authentication and multiplayer API:", darkz_auth.API_BASE)
     print("Online transport: HTTPS matchmaking + hibernatable WebSocket")

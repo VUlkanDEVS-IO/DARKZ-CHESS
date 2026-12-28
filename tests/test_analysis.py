@@ -103,5 +103,43 @@ class LocalAnalysisTests(unittest.TestCase):
         self.assertEqual(whitespace["plies"], 0)
 
 
+    def test_position_analysis_uses_local_engine_and_selected_fen(self):
+        class PositionScore:
+            def pov(self, turn):
+                self.turn = turn
+                return self
+            def score(self, mate_score=100000):
+                return 35
+            def mate(self):
+                return None
+        class PositionEngine(FakeAnalysisEngine):
+            def analyse(self, board, limit):
+                self.positions.append(board.fen())
+                self.limits.append(limit.time)
+                move = board.parse_san("e4")
+                return {"score": PositionScore(), "pv": [move], "depth": 12}
+        engine = PositionEngine([])
+        fen = chess.Board().fen()
+        with patch.object(darkz_analysis, "find_engine", return_value="/fake/stockfish"):
+            with patch.object(chess.engine.SimpleEngine, "popen_uci", return_value=engine) as start:
+                result = darkz_analysis.analyze_position(fen, limit_ms=300)
+        start.assert_called_once_with("/fake/stockfish", timeout=8.0)
+        self.assertTrue(engine.closed)
+        self.assertEqual(engine.configuration, {"Threads": 1, "Hash": 8})
+        self.assertEqual(engine.positions, [fen])
+        self.assertEqual(engine.limits, [0.3])
+        self.assertTrue(result["available"])
+        self.assertTrue(result["local_only"])
+        self.assertEqual(result["best_move"], "e4")
+        self.assertEqual(result["score"], 35)
+
+    def test_position_analysis_reports_missing_engine_without_network_fallback(self):
+        with patch.object(darkz_analysis, "find_engine", return_value=None):
+            result = darkz_analysis.analyze_position(chess.Board().fen())
+        self.assertFalse(result["available"])
+        self.assertTrue(result["local_only"])
+        self.assertIn("Stockfish", result["reason"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -139,3 +139,35 @@ def analyze_pgn(pgn, engine_path=None, limit_ms=250, max_plies=120):
         "engine": Path(executable).name,
         "local_only": True
     }
+
+
+def analyze_position(fen, engine_path=None, limit_ms=300):
+    """Analyze one FEN locally with a bounded UCI engine session."""
+    executable = find_engine(engine_path)
+    if not executable:
+        return {"available": False, "reason": "Stockfish local nao encontrado.", "local_only": True}
+    try:
+        import chess
+        import chess.engine
+        board = chess.Board(str(fen))
+        engine = chess.engine.SimpleEngine.popen_uci(executable, timeout=8.0)
+        try:
+            options = getattr(engine, "options", {})
+            config = {}
+            if "Threads" in options:
+                config["Threads"] = 1
+            if "Hash" in options:
+                config["Hash"] = 8
+            if config:
+                engine.configure(config)
+            info = engine.analyse(board, chess.engine.Limit(time=max(0.08, min(0.8, int(limit_ms) / 1000.0))))
+            score = info["score"].pov(board.turn)
+            best = info.get("pv") or []
+            move = board.san(best[0]) if best else "--"
+            return {"available": True, "score": score.score(mate_score=100000),
+                    "mate": score.mate(), "best_move": move, "depth": info.get("depth", 0),
+                    "local_only": True, "engine": Path(executable).name}
+        finally:
+            engine.quit()
+    except Exception as exc:
+        return {"available": False, "reason": str(exc), "local_only": True}

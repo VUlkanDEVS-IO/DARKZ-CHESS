@@ -37,6 +37,10 @@ class PgnStudioUiTests(unittest.TestCase):
         app.study_rows = []
         app.study_scroll = 0
         app.study_error = ""
+        app.study_editor = None
+        app.study_editor_text = ""
+        app.study_eval_busy = False
+        app.study_eval_result = None
         app.toast = ""
         app.toast_until = 0
         return app
@@ -156,6 +160,166 @@ class PgnStudioUiTests(unittest.TestCase):
         app._draw_study()
         self.assertEqual(captured[0], app.study.board.fen())
         self.assertIn("e4", app.study.current_san)
+
+
+    def test_comment_editor_commits_to_selected_tree_node(self):
+        app = self.make_app()
+        app.study_games = PgnStudy.from_text(PGN)[0]
+        app._study_open_game(0)
+        app._study_navigate_vertical(1)
+        app.g = SimpleNamespace(s=SimpleNamespace(SDL_StartTextInput=lambda: None,
+                                                  SDL_StopTextInput=lambda: None))
+        app._study_edit_comment()
+        app.study_editor_text = "Interesting move"
+        app._study_finish_editor(True)
+        self.assertEqual(app.study.current_comment, "Interesting move")
+        self.assertTrue(app.study.dirty)
+        self.assertIsNone(app.study_editor)
+
+    def test_save_action_writes_reviewed_pgn_to_original_file(self):
+        app = self.make_app()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "game.pgn"
+            path.write_text(PGN, encoding="utf-8")
+            app._study_open_file(path)
+            app.study.next(0)
+            app.study.add_comment("Saved note")
+            app._study_save()
+            restored = PgnStudy.from_file(path)[0][0]
+            restored.next(0)
+            self.assertEqual(restored.current_comment, "Saved note")
+            self.assertFalse(app.study.dirty)
+
+    def test_position_analysis_runs_in_worker_and_reports_result(self):
+        app = self.make_app()
+        app.study_games = PgnStudy.from_text(PGN)[0]
+        app._study_open_game(0)
+        app.messages = __import__("queue").Queue()
+        app.study_eval_busy = False
+        captured = []
+        import darkz_chess
+        original = darkz_chess.analyze_position
+        darkz_chess.analyze_position = lambda fen, limit_ms=300: captured.append(fen) or {"available": True, "score": 25, "mate": None, "best_move": "e4"}
+        try:
+            app._study_analyze_position()
+            import time
+            deadline = time.time() + 2
+            while app.messages.empty() and time.time() < deadline:
+                time.sleep(0.01)
+            kind, result, error = app.messages.get_nowait()
+            self.assertEqual(kind, "study_eval")
+            self.assertTrue(result["available"])
+            self.assertEqual(captured[0], app.study.board.fen())
+        finally:
+            darkz_chess.analyze_position = original
+
+
+    def test_r2_axis_starts_one_local_position_analysis_per_press(self):
+        app = self.make_app()
+        app.study_games = PgnStudy.from_text(PGN)[0]
+        app._study_open_game(0)
+        app.stage = "app"
+        app.page = "study"
+        app.modal = None
+        app.axis_state = [0, 0]
+        app.last_axis_event = None
+        app.last_button_event = None
+        app.last_text_event = None
+        app.study_r2_pressed = False
+        calls = []
+        app._study_analyze_position = lambda: calls.append("analyze")
+        axis = SimpleNamespace(axis=5, value=20000, which=0)
+        event = SimpleNamespace(type=0x600, axis=axis)
+        app.handle(event)
+        app.handle(event)
+        self.assertEqual(calls, ["analyze"])
+        app.handle(SimpleNamespace(type=0x600, axis=SimpleNamespace(axis=5, value=0, which=0)))
+        app.handle(event)
+        self.assertEqual(calls, ["analyze", "analyze"])
+
+
+    def test_virtual_keyboard_adds_text_and_supports_done_and_backspace(self):
+        app = self.make_app()
+        app.study_games = PgnStudy.from_text(PGN)[0]
+        app._study_open_game(0)
+        app.g = SimpleNamespace(s=SimpleNamespace(SDL_StartTextInput=lambda: None,
+                                                  SDL_StopTextInput=lambda: None))
+        app._study_edit_comment()
+        app.study_keyboard_index = 0  # Q
+        app._study_keyboard_activate()
+        app.study_keyboard_index = 30  # SPACE
+        app._study_keyboard_activate()
+        app.study_keyboard_index = 1  # W
+        app._study_keyboard_activate()
+        self.assertEqual(app.study_editor_text, "Q W")
+        app.study_editor_text = app.study_editor_text[:-1]
+        app.study_keyboard_index = 32  # DONE
+        app._study_keyboard_activate()
+        self.assertEqual(app.study.current_comment, "Q ")
+        self.assertIsNone(app.study_editor)
+
+
+    def test_save_as_creates_new_file_without_overwriting_source(self):
+        app = self.make_app()
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source.pgn"
+            source.write_text(PGN, encoding="utf-8")
+            app.study_directory = Path(directory)
+            app._study_open_file(source)
+            app.study.next(0)
+            app.study.add_comment("Copy only")
+            app.g = SimpleNamespace(s=SimpleNamespace(SDL_StartTextInput=lambda: None,
+                                                      SDL_StopTextInput=lambda: None))
+            app._study_save_as()
+            app.study_editor_text = "annotated-copy"
+            app._study_finish_editor(True)
+            target = Path(directory) / "annotated-copy.pgn"
+            self.assertTrue(target.exists())
+            self.assertNotIn("Copy only", source.read_text(encoding="utf-8"))
+            restored = PgnStudy.from_file(target)[0][0]
+            restored.next(0)
+            self.assertEqual(restored.current_comment, "Copy only")
+
+
+    def test_l2_axis_opens_save_as_once_per_trigger_press(self):
+        app = self.make_app()
+        app.study_games = PgnStudy.from_text(PGN)[0]
+        app._study_open_game(0)
+        app.stage = "app"
+        app.page = "study"
+        app.modal = None
+        app.last_axis_event = None
+        app.last_button_event = None
+        app.last_text_event = None
+        calls = []
+        app._study_save_as = lambda: calls.append("save_as")
+        event = SimpleNamespace(type=0x600, axis=SimpleNamespace(axis=4, value=20000, which=0))
+        app.handle(event)
+        app.handle(event)
+        self.assertEqual(calls, ["save_as"])
+        app.handle(SimpleNamespace(type=0x600, axis=SimpleNamespace(axis=4, value=0, which=0)))
+        app.handle(event)
+        self.assertEqual(calls, ["save_as", "save_as"])
+
+    def test_controller_dpad_and_b_drive_virtual_comment_keyboard(self):
+        app = self.make_app()
+        app.study_games = PgnStudy.from_text(PGN)[0]
+        app._study_open_game(0)
+        app.stage = "app"
+        app.page = "study"
+        app.modal = None
+        app.last_axis_event = None
+        app.last_button_event = None
+        app.last_text_event = None
+        app.g = SimpleNamespace(s=SimpleNamespace(SDL_StartTextInput=lambda: None,
+                                                  SDL_StopTextInput=lambda: None))
+        app._study_edit_comment()
+        app.handle(SimpleNamespace(type=0x602, hat=SimpleNamespace(value=0x02)))
+        self.assertEqual(app.study_keyboard_index, 1)
+        app.handle(SimpleNamespace(type=0x603, button=SimpleNamespace(button=1, which=0, state=1)))
+        self.assertEqual(app.study_editor_text, "W")
+        app.handle(SimpleNamespace(type=0x603, button=SimpleNamespace(button=0, which=0, state=1)))
+        self.assertEqual(app.study_editor_text, "")
 
 
 if __name__ == "__main__":

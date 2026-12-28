@@ -45,3 +45,11 @@ The browser starts in the PGN folder inside the installed DARKZ-CHESS app folder
 - Physical R36S validation and final BUILD004 installer.
 
 BUILD003.1 remains the stable fallback.
+
+
+## Review actions (continued)
+
+- X opens the comment editor for the selected move node. It includes an on-screen keyboard navigable with the D-pad/left stick; B inserts the selected key, A deletes one character, and the DONE/CANCEL keys commit or discard. A USB keyboard can also type through SDL text input.
+- Y exports the complete tree (including side variations and comments) back to the original local PGN file. L2 opens Save As with the on-screen keyboard and refuses to overwrite an existing destination. The core save method writes directly to the destination; users should keep backups of source PGNs.
+- R2 analyzes the selected FEN with the bundled/local Stockfish UCI engine in a worker thread, with one thread, an 8 MB hash, and a short bounded think time. The result displays score/mate and best move; no PGN or FEN is uploaded.
+- If Stockfish or python-chess is unavailable, the UI reports local analysis as unavailable rather than falling back to a network service.
