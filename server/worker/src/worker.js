@@ -106,7 +106,12 @@ async function issueSession(env, user) {
 }
 
 async function authenticate(request, env) {
-  const value = request.headers.get("Authorization") || "";
+  let value = request.headers.get("Authorization") || "";
+  if (!value && (request.headers.get("Upgrade") || "").toLowerCase() === "websocket") {
+    const offered = (request.headers.get("Sec-WebSocket-Protocol") || "").split(",").map(x => x.trim());
+    const credential = offered.find(x => x.startsWith("darkz-auth."));
+    if (credential) value = "Bearer " + credential.slice("darkz-auth.".length);
+  }
   const match = /^Bearer\s+([A-Za-z0-9_-]{30,100})$/i.exec(value);
   if (!match) return null;
   const tokenHash = await sha256(match[1]);
@@ -676,7 +681,7 @@ export class GameRoom extends DurableObject {
       await this.ctx.storage.setAlarm(Date.now() + QUEUE_TTL_MS);
     }
     await this._broadcast(gameId);
-    return new Response(null, { status: 101, webSocket: client });
+    return new Response(null, { status: 101, webSocket: client, headers: { "Sec-WebSocket-Protocol": "darkz-v1" } });
   }
 
   async _sendError(ws, message) {
