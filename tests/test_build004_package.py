@@ -52,6 +52,11 @@ class Build004PackageTests(unittest.TestCase):
                 for name in ("DARKZ-CHESS.sh", "DARKZ-CHESS/DARKZ-CHESS.sh"):
                     mode = archive.getinfo(name).external_attr >> 16
                     self.assertTrue(mode & stat.S_IXUSR)
+                ports_root = base / "ports"
+                archive.extractall(ports_root)
+                self.assertTrue((ports_root / "DARKZ-CHESS.sh").is_file())
+                self.assertTrue((ports_root / "DARKZ-CHESS" / "DARKZ-CHESS.sh").is_file())
+                self.assertTrue((ports_root / "DARKZ-CHESS" / "darkz_chess.py").is_file())
 
     def test_builder_refuses_missing_source(self):
         with tempfile.TemporaryDirectory() as folder:
